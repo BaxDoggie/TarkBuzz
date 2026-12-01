@@ -37,6 +37,7 @@ if ($LASTEXITCODE -ne 0) { throw "Tests failed; not building" }
     --distpath dist `
     --collect-submodules dxcam `
     --collect-submodules buttplug `
+    --add-data "$PSScriptRoot\assets;assets" `
     TarkBuzz_gui.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 

@@ -247,7 +247,7 @@ class TarkBuzzGUI:
                 lambda on, limb=key: self.limb_enabled_state.__setitem__(limb, on),
                 ("limbs_enabled", key),
             )
-            status_var = tk.StringVar(value="Waiting")
+            status_var = tk.StringVar(value="Not running")
             status_label = ttk.Label(
                 limb_frame,
                 textvariable=status_var,
@@ -554,19 +554,22 @@ class TarkBuzzGUI:
         canvas.configure(width=width, height=height)
         canvas.delete("all")
 
-        for limb in tarkbuzz.LIMB_KEYS:
-            region, angle = detector.limb_sample_region(limb, width, height)
-            points = tarkbuzz._rotated_region_points(region, angle)
+        # The edges of the limb outlines detection reads, inside the box
+        # that is captured for the health figure.
+        health_region = detector.health_region(width, height)
+        canvas.create_rectangle(*health_region, outline="#ffffff", width=1)
+        for limb, polygons in detector.limb_outlines(width, height).items():
             color = LIMB_OVERLAY_COLOURS[limb]
-            canvas.create_polygon(
-                *[coordinate for point in points for coordinate in point],
-                outline=color, fill="", width=3,
-            )
-            canvas.create_text(
-                points[0][0] + 4, points[0][1] + 4,
-                text=f"{limb.replace('_', ' ').title()} ({angle} deg)",
-                fill=color, anchor="nw", font=("TkDefaultFont", 11, "bold"),
-            )
+            for points in polygons:
+                canvas.create_polygon(
+                    *[coordinate for point in points for coordinate in point],
+                    outline=color, fill="", width=1,
+                )
+        canvas.create_text(
+            health_region[2] + 6, health_region[1],
+            text="Health figure", fill="#ffffff", anchor="nw",
+            font=("TkDefaultFont", 11, "bold"),
+        )
 
         inset = detector.inventory_inset(width, height)
         for tab, region in detector.inventory_tab_regions(width, height).items():

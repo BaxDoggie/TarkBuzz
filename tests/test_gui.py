@@ -38,7 +38,7 @@ class GuiTestCase(unittest.TestCase):
         def fake_colors():
             self.detect_threads.add(threading.current_thread().name)
             time.sleep(self.phase["delay"])
-            return {limb: self.phase["colors"] for limb in tb.CV_LIMB_REGIONS}
+            return {limb: self.phase["colors"] for limb in tb.LIMB_KEYS}
 
         original_set = tk.Variable.set
         test = self
@@ -57,7 +57,7 @@ class GuiTestCase(unittest.TestCase):
             mock.patch.object(
                 self.detector,
                 "get_limb_detection_statuses",
-                lambda: {limb: ("Green", "Green") for limb in tb.CV_LIMB_REGIONS},
+                lambda: {limb: ("Green", "Green") for limb in tb.LIMB_KEYS},
             ),
             mock.patch.object(
                 self.detector, "get_inventory_status", lambda: self.phase["inventory"]
@@ -226,6 +226,12 @@ class MonitorTests(GuiTestCase):
 
 
 class DetectionWithoutDeviceTests(GuiTestCase):
+    def test_limbs_say_not_running_before_start(self):
+        # "Waiting" here looked as if detection were already running.
+        self.assertEqual(
+            {var.get() for var in self.app.limb_status_vars.values()}, {"Not running"}
+        )
+
     def test_detection_runs_without_a_connection(self):
         self.run_ui(
             {0: self.app.toggle_detection, 8: self.set_phase(colors=RED)},
@@ -565,15 +571,21 @@ class OverlayAndCalibrationTests(GuiTestCase):
         self.attach_canvas()
         self.app._redraw_overlay()
         canvas = self.app.overlay_canvas
-        polygons = canvas.find_withtag("all")
-        # 7 limbs + 8 tabs + raid badge, each a shape and a label.
-        self.assertEqual(len(polygons), (7 + 8 + 1) * 2)
-        head_region, angle = self.detector.limb_sample_region("head", 3440, 1440)
-        expected = [
-            c for point in tb._rotated_region_points(head_region, angle) for c in point
-        ]
+        items = canvas.find_withtag("all")
+        # Health box, its label, 8 tabs and the raid badge (shape + label
+        # each), plus the outline polygons of the 7 limbs.
+        outlines = self.detector.limb_outlines(3440, 1440)
+        polygon_count = sum(len(polygons) for polygons in outlines.values())
+        self.assertGreaterEqual(polygon_count, 7)
+        self.assertEqual(len(items), 2 + (8 + 1) * 2 + polygon_count)
         self.assertEqual(
-            [round(c) for c in canvas.coords(polygons[0])], [round(c) for c in expected]
+            [round(c) for c in canvas.coords(items[0])],
+            list(self.detector.health_region(3440, 1440)),
+        )
+        head = outlines["head"][0]
+        self.assertEqual(
+            [round(c) for c in canvas.coords(items[1])],
+            [c for point in head for c in point],
         )
         self.app.detection_overlay.geometry.assert_called_with("3440x1440+0+0")
 
@@ -581,14 +593,14 @@ class OverlayAndCalibrationTests(GuiTestCase):
         with mock.patch.object(self.app, "_show_overlay", self.attach_canvas):
             self.app.open_calibration()
         self.app.calibration_window.withdraw()
-        before, _ = self.detector.limb_sample_region("head", 3440, 1440)
+        before = self.detector.health_region(3440, 1440)
         dx_var, dy_var, scale_var = self.app.calibration_vars["health"]
         dx_var.set("12")
         scale_var.set("")  # half-typed: ignored until it is a number again
         self.assertEqual(self.app.settings["calibration"]["3440x1440"]["health"]["dx"], 12)
         scale_var.set("100")
         dy_var.set("-3")
-        after, _ = self.detector.limb_sample_region("head", 3440, 1440)
+        after = self.detector.health_region(3440, 1440)
         self.assertEqual(after[0], before[0] + 12)
         self.assertEqual(after[1], before[1] - 3)
         self.app._save_settings_now()
@@ -598,7 +610,7 @@ class OverlayAndCalibrationTests(GuiTestCase):
 
         self.app._reset_calibration("health")
         self.assertEqual(
-            self.detector.limb_sample_region("head", 3440, 1440)[0], before
+            self.detector.health_region(3440, 1440), before
         )
         self.app._save_settings_now()
         with open(self.settings_path, encoding="utf-8") as f:

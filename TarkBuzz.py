@@ -10,6 +10,8 @@ detection rules without checking them in game.
 """
 import ctypes
 import logging
+import os
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,16 +46,55 @@ RUN_THROUGH_MIN_BADGE_FILL_RATIO = 0.65
 RAID_MIN_BADGE_DETAIL_RATIO = 0.005
 RAID_MAX_BADGE_CENTER_OFFSET = 0.15
 
-CV_LIMB_REGIONS = {
-    "head": ((80, 27, 118, 72), 0),
-    "thorax": ((75, 75, 111, 113), 0),
-    "stomach": ((70, 125, 116, 163), 0),
-    "right_arm": ((127, 75, 147, 168), -21),
-    "left_arm": ((46, 75, 62, 168), 15),
-    "right_leg": ((110, 165, 130, 285), -12),
-    "left_leg": ((59, 165, 79, 285), 3),
-}
-MIN_COLOUR_PERCENTAGE = 0.003
+# The health figure is drawn as a glowing outline, one closed shape per limb.
+# Polychrome colours the outline from green (full health) through yellow and
+# orange to red, and a destroyed limb is drawn as a black outline. Detection
+# reads only the outline pixels: the inside of each limb is see-through, so
+# sampling it mostly reads the game world behind the HUD.
+#
+# assets/health_outline_mask.png marks each limb's outline (pixel value 1-7,
+# in LIMB_KEYS order) inside HEALTH_FIGURE_REGION, traced from a 3440x1440
+# screenshot of a healthy character.
+LIMB_KEYS = (
+    "head",
+    "thorax",
+    "stomach",
+    "right_arm",
+    "left_arm",
+    "right_leg",
+    "left_leg",
+)
+HEALTH_FIGURE_REGION = (32, 28, 161, 322)
+HEALTH_OUTLINE_MASK_FILE = os.path.join("assets", "health_outline_mask.png")
+# An outline pixel counts as coloured at or above this saturation and value.
+# Low enough to still see the figure when it fades while nothing changes.
+OUTLINE_MIN_SATURATION = 60
+OUTLINE_MIN_VALUE = 60
+# A limb is coloured when at least this share of its outline is coloured.
+LIMB_MIN_COLOURED_RATIO = 0.30
+# A limb that isn't coloured is black (destroyed) when its outline is much
+# darker than the coloured limbs' outlines: at most this fraction of their
+# median brightness. In recordings a destroyed arm measured 0.01-0.32 (its
+# edges pick up colour from a bright background), while a limb that is
+# merely fading in measured about 0.9.
+BLACK_MAX_RELATIVE_VALUE = 0.40
+# The figure counts as on screen only when at least this many limbs are
+# coloured and the outline stands out from the screen around it. Otherwise
+# (inventory, menus, loading and death screens) the last colours are held.
+HUD_MIN_COLOURED_LIMBS = 2
+HUD_MIN_OUTLINE_CONTRAST = 0.15
+# Hue (OpenCV 0-180) of the outline: below RED_MAX_HUE (or above
+# RED_MIN_WRAP_HUE) is red, below YELLOW_MAX_HUE yellow (orange included),
+# and up to GREEN_MAX_HUE green. Polychrome is a smooth gradient: in game,
+# healthy limbs measured 55-60 and lightly damaged (olive) limbs 30-39, so
+# the yellow/green cut-off sits between them.
+RED_MAX_HUE = 10
+RED_MIN_WRAP_HUE = 170
+YELLOW_MAX_HUE = 48
+GREEN_MAX_HUE = 90
+# A limb already showing a colour keeps it until its hue is this far past
+# the cut-off, so a limb sitting right on a cut-off can't flicker.
+HUE_DEAD_ZONE = 4
 UNKNOWN_HOLD_SAMPLES = 8
 COLOUR_CHANGE_SAMPLES = 2
 LIMB_SAMPLE_INTERVAL = 0.5
@@ -72,22 +113,12 @@ INVENTORY_MIN_TAB_CONTRAST = 0.20
 INVENTORY_MIN_TAB_BAR_DARK_RATIO = 0.15
 INVENTORY_CONFIRM_SAMPLES = 3
 INVENTORY_SAMPLE_INTERVAL = 0.5
-_DAMAGE_COLOURS_BY_LEVEL = {
-    0.0: "green",
-    0.25: "yellow",
-    0.5: "red",
-    1.0: "black",
-}
 DETECTED_COLOUR_RGB = {
     "green": (0, 255, 0),
     "yellow": (255, 255, 0),
     "red": (255, 0, 0),
     "black": (0, 0, 0),
 }
-
-# Limb names in display order, for the UI.
-LIMB_KEYS = tuple(CV_LIMB_REGIONS)
-
 
 # ---------------------------------------------------------------------------
 # Vibration levels
@@ -136,7 +167,7 @@ def get_vibration_for_limb(limb_name, color):
     limb_name: one of LIMB_KEYS
     color: canonical RGB tuple, or None when unknown
     """
-    if limb_name.lower() not in CV_LIMB_REGIONS:
+    if limb_name.lower() not in LIMB_KEYS:
         raise ValueError(f"Unknown limb: {limb_name}")
     return get_damage_level_for_color(color)
 
@@ -263,35 +294,6 @@ def _region_bounds(regions):
         max(region[2] for region in regions),
         max(region[3] for region in regions),
     )
-
-
-def _rotated_region_points(region, angle_degrees):
-    left, top, right, bottom = region
-    center_x = (left + right) / 2
-    center_y = (top + bottom) / 2
-    half_width = (right - left) / 2
-    half_height = (bottom - top) / 2
-    angle = np.deg2rad(angle_degrees)
-    width_axis = (np.cos(angle), np.sin(angle))
-    height_axis = (-np.sin(angle), np.cos(angle))
-    return [
-        (
-            center_x - half_width * width_axis[0] - half_height * height_axis[0],
-            center_y - half_width * width_axis[1] - half_height * height_axis[1],
-        ),
-        (
-            center_x + half_width * width_axis[0] - half_height * height_axis[0],
-            center_y + half_width * width_axis[1] - half_height * height_axis[1],
-        ),
-        (
-            center_x + half_width * width_axis[0] + half_height * height_axis[0],
-            center_y + half_width * width_axis[1] + half_height * height_axis[1],
-        ),
-        (
-            center_x - half_width * width_axis[0] + half_height * height_axis[0],
-            center_y - half_width * width_axis[1] + half_height * height_axis[1],
-        ),
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -489,64 +491,130 @@ class ScreenCapture:
 # Colour classification (pure functions)
 # ---------------------------------------------------------------------------
 
-def get_colour_percentages(frame):
-    if frame is None or frame.size == 0:
-        return {}
+def _resource_path(relative):
+    """Path to a file shipped with TarkBuzz, also inside the built exe."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, relative)
 
+
+_health_outline_mask = None
+
+
+def health_outline_mask():
+    """The per-limb outline mask for HEALTH_FIGURE_REGION at 3440x1440."""
+    global _health_outline_mask
+    if _health_outline_mask is None:
+        path = _resource_path(HEALTH_OUTLINE_MASK_FILE)
+        mask = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+        if mask is None:
+            raise FileNotFoundError(f"Health outline mask missing: {path}")
+        _health_outline_mask = mask
+    return _health_outline_mask
+
+
+_HUE_CUT_OFFS = {
+    frozenset(("red", "yellow")): RED_MAX_HUE,
+    frozenset(("yellow", "green")): YELLOW_MAX_HUE,
+}
+
+
+def outline_hue_colour(hue, previous=None):
+    """Colour name for the median hue of a limb's coloured outline.
+
+    previous: the colour the limb currently shows, if any. Within
+    HUE_DEAD_ZONE of the cut-off between it and the new colour, the limb
+    keeps showing previous.
+    """
+    if hue < RED_MAX_HUE or hue > RED_MIN_WRAP_HUE:
+        colour = "red"
+    elif hue < YELLOW_MAX_HUE:
+        colour = "yellow"
+    elif hue <= GREEN_MAX_HUE:
+        colour = "green"
+    else:
+        return None
+    cut_off = _HUE_CUT_OFFS.get(frozenset((colour, previous)))
+    if cut_off is not None and abs(hue - cut_off) < HUE_DEAD_ZONE:
+        return previous
+    return colour
+
+
+def classify_health_figure(frame, mask, previous=None):
+    """Read each limb's outline colour from a capture of the health figure.
+
+    frame: BGR capture of the health figure region.
+    mask: outline mask the same size as frame (0 = not outline, 1-7 = the
+        limb in LIMB_KEYS order).
+    previous: optional {limb: colour} each limb currently shows, for the
+        dead zone at the hue cut-offs (see outline_hue_colour).
+
+    Returns (visible, colours). visible is False when the figure is not on
+    screen (inventory, menus, loading or death screens); colours is then
+    empty, so callers keep what they had. Otherwise colours maps every limb
+    to green, yellow, red, black, or None when that limb can't be read.
+    """
+    if frame is None or frame.size == 0 or frame.shape[:2] != mask.shape:
+        return False, {}
     if frame.shape[-1] == 4:
         frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
 
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    r, g, b = cv2.split(rgb)
-    hue, saturation, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
-    red_channel = r.astype(np.int16)
-    green_channel = g.astype(np.int16)
-    blue_channel = b.astype(np.int16)
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hue, saturation, value = cv2.split(hsv)
+    coloured = (saturation >= OUTLINE_MIN_SATURATION) & (value >= OUTLINE_MIN_VALUE)
 
-    green = (
-        (green_channel > red_channel + 20) &
-        (green_channel > blue_channel + 20) &
-        (green_channel >= 50)
+    readings = {}
+    coloured_limbs = 0
+    for index, limb in enumerate(LIMB_KEYS, start=1):
+        limb_pixels = mask == index
+        total = int(np.count_nonzero(limb_pixels))
+        if total == 0:
+            readings[limb] = (0.0, None, 255.0)
+            continue
+        limb_coloured = limb_pixels & coloured
+        ratio = np.count_nonzero(limb_coloured) / total
+        median_hue = float(np.median(hue[limb_coloured])) if ratio > 0 else None
+        median_value = float(np.median(value[limb_pixels]))
+        readings[limb] = (ratio, median_hue, median_value)
+        if ratio >= LIMB_MIN_COLOURED_RATIO:
+            coloured_limbs += 1
+
+    # The outline has to stand out from the screen around it; a strongly
+    # coloured background (such as a red wall behind a hidden HUD) colours
+    # the outline area and its surroundings alike.
+    outline = mask > 0
+    surroundings = ~cv2.dilate(outline.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    outline_ratio = np.count_nonzero(coloured & outline) / max(1, np.count_nonzero(outline))
+    surroundings_ratio = (
+        np.count_nonzero(coloured & surroundings) / max(1, np.count_nonzero(surroundings))
     )
-    yellow = (
-        (hue >= 10) & (hue <= 35) &
-        (saturation >= 60) & (value >= 80)
+    visible = (
+        coloured_limbs >= HUD_MIN_COLOURED_LIMBS
+        and outline_ratio - surroundings_ratio >= HUD_MIN_OUTLINE_CONTRAST
     )
-    red = (
-        ((hue < 10) | (hue > 170)) &
-        (saturation >= 60) & (value >= 80)
-    )
-    black = (value < 130) & (saturation < 80)
+    if not visible:
+        return False, {}
 
-    total_pixels = frame.shape[0] * frame.shape[1]
-    return {
-        "green": cv2.countNonZero(green.astype(np.uint8)) / total_pixels,
-        "yellow": cv2.countNonZero(yellow.astype(np.uint8)) / total_pixels,
-        "red": cv2.countNonZero(red.astype(np.uint8)) / total_pixels,
-        "black": cv2.countNonZero(black.astype(np.uint8)) / total_pixels,
-    }
-
-
-def detect_health_level(frame, minimum_percentage):
-    percentages = get_colour_percentages(frame)
-    if not percentages:
-        return None
-
-    candidates = {
-        0.0: percentages["green"],
-        0.25: percentages["yellow"],
-        0.5: percentages["red"],
-        1.0: percentages["black"],
-    }
-    level, percentage = max(candidates.items(), key=lambda item: item[1])
-    return level if percentage >= minimum_percentage else None
+    coloured_brightness = float(np.median([
+        median_value
+        for ratio, _, median_value in readings.values()
+        if ratio >= LIMB_MIN_COLOURED_RATIO
+    ]))
+    colours = {}
+    for limb, (ratio, median_hue, median_value) in readings.items():
+        if ratio >= LIMB_MIN_COLOURED_RATIO:
+            colours[limb] = outline_hue_colour(median_hue, (previous or {}).get(limb))
+        elif median_value <= BLACK_MAX_RELATIVE_VALUE * coloured_brightness:
+            colours[limb] = "black"
+        else:
+            colours[limb] = None
+    return True, colours
 
 
 def all_limbs_green(colors):
     """Return True only when every limb region in colors is detected as green."""
     return all(
         colors.get(limb) == DETECTED_COLOUR_RGB["green"]
-        for limb in CV_LIMB_REGIONS
+        for limb in LIMB_KEYS
     )
 
 
@@ -715,6 +783,8 @@ class Detector:
         self.capture = capture if capture is not None else ScreenCapture()
         # {"3440x1440": {"health": GroupCalibration, ...}, ...}
         self._calibrations = {}
+        # (size, mask): the outline mask resized for the current region.
+        self._health_mask_cache = None
         self.reset()
 
     # -- configuration ------------------------------------------------------
@@ -747,26 +817,42 @@ class Detector:
             return inset
         return max(1, round(inset * scale))
 
-    def limb_regions(self, width, height):
-        """{limb: (scaled_region, angle)} before the detection inset."""
-        names = list(CV_LIMB_REGIONS)
-        scaled = calibrate_regions(
-            [
-                scale_region(CV_LIMB_REGIONS[name][0], width, height)
-                for name in names
-            ],
+    def health_region(self, width, height):
+        """The health figure capture region on this screen."""
+        (region,) = calibrate_regions(
+            [scale_region(HEALTH_FIGURE_REGION, width, height)],
             self.calibration_for("health", width, height),
         )
-        return {
-            name: (region, CV_LIMB_REGIONS[name][1])
-            for name, region in zip(names, scaled)
-        }
+        return region
 
-    def limb_sample_region(self, limb, width, height):
-        """(sample_region, angle) for one limb, with the inset applied."""
-        region, angle = self.limb_regions(width, height)[limb]
-        inset = self._group_inset("health", width, height)
-        return inset_region(region, inset), angle
+    def health_mask(self, width, height):
+        """(region, mask): the outline mask resized to the capture region."""
+        region = self.health_region(width, height)
+        size = (region[2] - region[0], region[3] - region[1])
+        if self._health_mask_cache is None or self._health_mask_cache[0] != size:
+            mask = health_outline_mask()
+            if mask.shape[1::-1] != size:
+                mask = cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST)
+            self._health_mask_cache = (size, mask)
+        return region, self._health_mask_cache[1]
+
+    def limb_outlines(self, width, height):
+        """{limb: [[(x, y), ...], ...]}: screen polygons of each limb's
+        outline, for drawing on the overlay."""
+        region, mask = self.health_mask(width, height)
+        outlines = {}
+        for index, limb in enumerate(LIMB_KEYS, start=1):
+            contours, _ = cv2.findContours(
+                (mask == index).astype(np.uint8),
+                cv2.RETR_EXTERNAL,
+                cv2.CHAIN_APPROX_SIMPLE,
+            )
+            outlines[limb] = [
+                [(int(x) + region[0], int(y) + region[1]) for x, y in contour[:, 0]]
+                for contour in contours
+                if len(contour) >= 3
+            ]
+        return outlines
 
     def inventory_tab_regions(self, width, height):
         """{tab: scaled_region} before the detection inset."""
@@ -801,6 +887,8 @@ class Detector:
     def reset_limb_detection(self):
         self._limb_states = {}
         self._last_limb_sample_time = 0.0
+        # None until the first sample; then whether the figure was on screen.
+        self.health_figure_visible = None
 
     def reset_inventory_detection(self):
         self._inventory_state = _new_confirm_state()
@@ -849,6 +937,11 @@ class Detector:
                     and tab_contrast >= INVENTORY_MIN_TAB_CONTRAST
                     and tab_bar_dark_ratio >= INVENTORY_MIN_TAB_BAR_DARK_RATIO
                 )
+                # The inventory covers the health figure, so a figure on
+                # screen means the tab bar match was the game world (such as
+                # bright sky above dark objects).
+                if detected_inventory and self.health_figure_on_screen():
+                    detected_inventory = False
 
                 if detected_inventory == state["pending"]:
                     state["pending_samples"] += 1
@@ -904,112 +997,78 @@ class Detector:
 
     # -- limbs ----------------------------------------------------------------
 
-    def capture_limb_sample(self, limb):
+    def capture_health_figure(self):
+        """(frame, mask) for the health figure, or (None, mask) if no capture."""
         screen_width, screen_height = self.capture.resolution()
-        sample_region, angle_degrees = self.limb_sample_region(
-            limb, screen_width, screen_height
-        )
-        sample_points = _rotated_region_points(sample_region, angle_degrees)
-        capture_region = (
-            int(np.floor(min(point[0] for point in sample_points))),
-            int(np.floor(min(point[1] for point in sample_points))),
-            int(np.ceil(max(point[0] for point in sample_points))),
-            int(np.ceil(max(point[1] for point in sample_points))),
-        )
-        frame = self.capture.grab(capture_region)
+        region, mask = self.health_mask(screen_width, screen_height)
+        return self.capture.grab(region), mask
+
+    def health_figure_on_screen(self):
+        """Fresh check of whether the health figure is showing right now."""
+        frame, mask = self.capture_health_figure()
         if frame is None:
-            return None
+            return False
+        visible, _ = classify_health_figure(frame, mask)
+        return visible
 
-        source_points = np.array(
-            [
-                (x - capture_region[0], y - capture_region[1])
-                for x, y in sample_points
-            ],
-            dtype=np.float32,
-        )
-        output_width = sample_region[2] - sample_region[0]
-        output_height = sample_region[3] - sample_region[1]
-        destination_points = np.array(
-            [
-                (0, 0),
-                (output_width - 1, 0),
-                (output_width - 1, output_height - 1),
-                (0, output_height - 1),
-            ],
-            dtype=np.float32,
-        )
-        transform = cv2.getPerspectiveTransform(source_points, destination_points)
-        return cv2.warpPerspective(
-            frame,
-            transform,
-            (output_width, output_height),
-        )
+    def update_limb_colour(self, limb, detected_colour):
+        """Debounce one sample for a limb.
 
-    def detect_limb_colour(self, frame, limb):
+        detected_colour: green, yellow, red, black, or None when the limb was
+        on screen but could not be read. A new colour needs
+        COLOUR_CHANGE_SAMPLES matching samples, and the last colour is held
+        for UNKNOWN_HOLD_SAMPLES unreadable samples.
+        """
         state = self._limb_states.setdefault(
             limb,
             {"last": None, "unknown_samples": 0, "pending": None, "pending_samples": 0},
         )
-        if frame is None:
-            current_colour = (
-                state["last"]
-                if state["last"] is not None
-                and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
-                else None
-            )
-            return DETECTED_COLOUR_RGB.get(current_colour)
-
-        detected_level = detect_health_level(
-            frame,
-            minimum_percentage=MIN_COLOUR_PERCENTAGE,
-        )
-        detected_colour = _DAMAGE_COLOURS_BY_LEVEL.get(detected_level)
-
         if detected_colour is None:
             state["unknown_samples"] += 1
-            current_colour = (
-                state["last"]
-                if state["last"] is not None
-                and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
-                else None
-            )
+            return
+
+        state["unknown_samples"] = 0
+        if detected_colour == state["last"]:
+            state["pending"] = None
+            state["pending_samples"] = 0
+            return
+
+        if detected_colour == state["pending"]:
+            state["pending_samples"] += 1
         else:
-            state["unknown_samples"] = 0
-            if detected_colour == state["last"]:
-                state["pending"] = None
-                state["pending_samples"] = 0
-            else:
-                if detected_colour == state["pending"]:
-                    state["pending_samples"] += 1
-                else:
-                    state["pending"] = detected_colour
-                    state["pending_samples"] = 1
+            state["pending"] = detected_colour
+            state["pending_samples"] = 1
 
-                if state["pending_samples"] >= COLOUR_CHANGE_SAMPLES:
-                    state["last"] = detected_colour
-                    state["pending"] = None
-                    state["pending_samples"] = 0
+        if state["pending_samples"] >= COLOUR_CHANGE_SAMPLES:
+            state["last"] = detected_colour
+            state["pending"] = None
+            state["pending_samples"] = 0
 
-            current_colour = state["last"]
+    def sample_limbs(self):
+        """Take one sample of every limb from a single screen capture.
 
-        return DETECTED_COLOUR_RGB.get(current_colour)
+        While the health figure is not on screen (inventory, menus, loading
+        and death screens) nothing is updated, so the last colours are held.
+        """
+        frame, mask = self.capture_health_figure()
+        if frame is None:
+            return
+        showing = {limb: state["last"] for limb, state in self._limb_states.items()}
+        visible, colours = classify_health_figure(frame, mask, showing)
+        self.health_figure_visible = visible
+        if not visible:
+            return
+        for limb in LIMB_KEYS:
+            self.update_limb_colour(limb, colours.get(limb))
 
     def get_all_limb_colors(self):
-        limbs = tuple(CV_LIMB_REGIONS)
         now = time.monotonic()
-        if limbs and now - self._last_limb_sample_time >= LIMB_SAMPLE_INTERVAL:
+        if now - self._last_limb_sample_time >= LIMB_SAMPLE_INTERVAL:
             self._last_limb_sample_time = now
-            # Spread region grabs across the 0.5-second sample interval.
-            capture_spacing = LIMB_SAMPLE_INTERVAL / len(limbs)
-            for index, limb in enumerate(limbs):
-                frame = self.capture_limb_sample(limb)
-                if frame is not None:
-                    self.detect_limb_colour(frame, limb)
-                if index < len(limbs) - 1:
-                    time.sleep(capture_spacing)
+            self.sample_limbs()
 
         colors = {}
-        for limb in limbs:
+        for limb in LIMB_KEYS:
             state = self._limb_states.get(limb)
             if state is None or state["unknown_samples"] > UNKNOWN_HOLD_SAMPLES:
                 colors[limb] = None
@@ -1018,11 +1077,12 @@ class Detector:
         return colors
 
     def get_limb_detection_statuses(self):
+        hidden = self.health_figure_visible is False
         statuses = {}
-        for limb in CV_LIMB_REGIONS:
+        for limb in LIMB_KEYS:
             state = self._limb_states.get(limb)
             if state is None:
-                statuses[limb] = ("Waiting", "Unknown")
+                statuses[limb] = ("Hidden" if hidden else "Checking", "Unknown")
                 continue
 
             pending_colour = state["pending"]
@@ -1035,7 +1095,10 @@ class Detector:
                 state["last"] is not None
                 and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
             ):
-                statuses[limb] = (state["last"].title(), state["last"].title())
+                text = state["last"].title()
+                if hidden:
+                    text += " (hidden)"
+                statuses[limb] = (text, state["last"].title())
             else:
                 statuses[limb] = ("Unknown", "Unknown")
 

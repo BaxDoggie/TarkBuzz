@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest import mock
 
@@ -13,8 +14,11 @@ REF = (tb.Reference_screen_width, tb.Reference_screen_height)
 RESOLUTIONS = [(2560, 1440), (1920, 1080), (1600, 900), (1366, 768), (1280, 720)]
 
 
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
 def all_regions():
-    regions = [region for region, _ in tb.CV_LIMB_REGIONS.values()]
+    regions = [tb.HEALTH_FIGURE_REGION]
     regions += list(tb.INVENTORY_TAB_REGIONS.values())
     regions.append(tb.RAID_OUTCOME_REGION)
     return regions
@@ -94,12 +98,13 @@ class InsetTests(unittest.TestCase):
         self.assertEqual(tb.inset_region((10, 10, 13, 20), 4), (11, 14, 12, 16))
         self.assertEqual(tb.inset_region((10, 10, 11, 11), 4), (10, 10, 11, 11))
 
-    def test_limb_capture_works_at_small_resolutions(self):
+    def test_health_mask_fits_capture_at_small_resolutions(self):
         for width, height in RESOLUTIONS:
             detector = tb.Detector(_support.FakeCapture(width, height))
-            for limb in tb.CV_LIMB_REGIONS:
-                sample = detector.capture_limb_sample(limb)
-                self.assertGreater(sample.size, 0, (width, height, limb))
+            frame, mask = detector.capture_health_figure()
+            self.assertEqual(frame.shape[:2], mask.shape, (width, height))
+            for index in range(1, len(tb.LIMB_KEYS) + 1):
+                self.assertTrue((mask == index).any(), (width, height, index))
 
 
 class DetectorRegionTests(unittest.TestCase):
@@ -109,11 +114,10 @@ class DetectorRegionTests(unittest.TestCase):
         for width, height in [REF] + RESOLUTIONS:
             detector = tb.Detector(_support.FakeCapture(width, height))
             inset = tb.detection_inset(width, height)
-            for limb, (region, angle) in tb.CV_LIMB_REGIONS.items():
-                self.assertEqual(
-                    detector.limb_sample_region(limb, width, height),
-                    (tb.inset_region(tb.scale_region(region, width, height), inset), angle),
-                )
+            self.assertEqual(
+                detector.health_region(width, height),
+                tb.scale_region(tb.HEALTH_FIGURE_REGION, width, height),
+            )
             self.assertEqual(
                 detector.inventory_tab_regions(width, height),
                 {
@@ -153,8 +157,8 @@ class CalibrationTests(unittest.TestCase):
     def test_calibration_applies_only_to_its_group_and_resolution(self):
         detector = tb.Detector(_support.FakeCapture(1920, 1080))
         detector.set_calibrations({"1920x1080": {"health": tb.GroupCalibration(dx=10)}})
-        moved, _ = detector.limb_sample_region("head", 1920, 1080)
-        plain, _ = tb.Detector(_support.FakeCapture()).limb_sample_region("head", 1920, 1080)
+        moved = detector.health_region(1920, 1080)
+        plain = tb.Detector(_support.FakeCapture()).health_region(1920, 1080)
         self.assertEqual(moved[0], plain[0] + 10)
         # Other groups and other resolutions are untouched.
         self.assertEqual(
@@ -162,8 +166,8 @@ class CalibrationTests(unittest.TestCase):
             tb.Detector(_support.FakeCapture()).raid_outcome_region(1920, 1080),
         )
         self.assertEqual(
-            detector.limb_sample_region("head", 2560, 1440),
-            tb.Detector(_support.FakeCapture()).limb_sample_region("head", 2560, 1440),
+            detector.health_region(2560, 1440),
+            tb.Detector(_support.FakeCapture()).health_region(2560, 1440),
         )
 
     def test_calibrated_capture_reads_moved_region(self):
@@ -180,34 +184,270 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(capture.regions[-1], expected)
 
 
-def paint_screen(colours, width=3440, height=1440):
-    """Paint each limb's rotated region in a BGR colour, like the game HUD."""
-    screen = np.full((height, width, 3), 30, dtype=np.uint8)
-    for limb, (region, angle) in tb.CV_LIMB_REGIONS.items():
-        points = tb._rotated_region_points(tb.scale_region(region, width, height), angle)
-        cv2.fillPoly(screen, [np.array(points, dtype=np.int32)], colours[limb])
+BGR = {
+    "green": (40, 200, 40),
+    "yellow": (30, 200, 230),
+    "red": (30, 30, 220),
+    "black": (5, 5, 5),
+}
+
+
+def paint_screen(colours, width=3440, height=1440, background=(30, 30, 30)):
+    """Draw each limb's outline in a BGR colour, like the game HUD."""
+    screen = np.full((height, width, 3), background, dtype=np.uint8)
+    detector = tb.Detector(_support.FakeCapture(width, height))
+    (left, top, right, bottom), mask = detector.health_mask(width, height)
+    figure = screen[top:bottom, left:right]
+    for index, limb in enumerate(tb.LIMB_KEYS, start=1):
+        figure[mask == index] = colours[limb]
     return screen
+
+
+def fixture(name):
+    image = cv2.imread(os.path.join(FIXTURES, f"health_{name}.png"))
+    assert image is not None, name
+    return image
+
+
+class RealScreenTests(unittest.TestCase):
+    """Crops recorded in game (see tests/fixtures/README.md)."""
+
+    def classify(self, name):
+        return tb.classify_health_figure(fixture(name), tb.health_outline_mask())
+
+    def assert_colours(self, name, expected):
+        visible, colours = self.classify(name)
+        self.assertTrue(visible, name)
+        self.assertEqual(colours, expected, name)
+
+    def test_healthy_reads_green_on_any_background(self):
+        # The old box sampling read the thorax as black over a dark scene.
+        for name in ("healthy_dark", "healthy_bright", "sky_not_inventory"):
+            self.assert_colours(name, {limb: "green" for limb in tb.LIMB_KEYS})
+
+    def test_light_damage_reads_the_same_on_any_background(self):
+        # Hue follows limb health, not the background: the same light damage
+        # over a white sky and over black (figure faded) reads the same.
+        # Limbs showing green stay green until clearly past the cut-off;
+        # the head (hue 38-40) is clearly yellow.
+        showing = {limb: "green" for limb in tb.LIMB_KEYS}
+        expected = dict(showing, head="yellow")
+        for name in ("light_damage_bright", "light_damage_faded"):
+            visible, colours = tb.classify_health_figure(
+                fixture(name), tb.health_outline_mask(), showing
+            )
+            self.assertTrue(visible, name)
+            self.assertEqual(colours, expected, name)
+
+    def test_destroyed_arm_reads_black_on_a_bright_background(self):
+        expected = {limb: "yellow" for limb in tb.LIMB_KEYS}
+        expected["right_arm"] = "black"
+        self.assert_colours("damaged_black_arm_bright", expected)
+
+    def test_red_head(self):
+        expected = {limb: "yellow" for limb in tb.LIMB_KEYS}
+        expected["head"] = "red"
+        expected["right_arm"] = "black"
+        self.assert_colours("damaged_red_head", expected)
+
+    def test_hidden_figure_is_not_read_as_black(self):
+        # The old box sampling read every limb as black here (maximum vibration).
+        for name in ("hidden_inventory", "hidden_death"):
+            self.assertEqual(self.classify(name), (False, {}), name)
+
+    def test_coloured_wall_is_not_trusted(self):
+        # The outline doesn't stand out from the wall, so nothing is updated.
+        self.assertEqual(self.classify("pink_wall"), (False, {}))
+
+    def test_lightly_damaged_olive_limbs_read_yellow(self):
+        # Hue 37-38, which flickered between green and yellow at the old
+        # cut-off of 36.
+        expected = {limb: "yellow" for limb in tb.LIMB_KEYS}
+        expected["thorax"] = "red"
+        expected["right_arm"] = "black"
+        self.assert_colours("damaged_olive", expected)
+        # Also when the limbs were showing green before.
+        visible, colours = tb.classify_health_figure(
+            fixture("damaged_olive"), tb.health_outline_mask(),
+            {limb: "green" for limb in tb.LIMB_KEYS},
+        )
+        self.assertEqual(colours, expected)
+
+
+class HueTests(unittest.TestCase):
+    def test_cut_offs(self):
+        self.assertEqual(tb.outline_hue_colour(60), "green")
+        self.assertEqual(tb.outline_hue_colour(55), "green")
+        self.assertEqual(tb.outline_hue_colour(38), "yellow")
+        self.assertEqual(tb.outline_hue_colour(16), "yellow")
+        self.assertEqual(tb.outline_hue_colour(4), "red")
+        self.assertEqual(tb.outline_hue_colour(175), "red")
+        self.assertIsNone(tb.outline_hue_colour(120))
+
+    def test_dead_zone_keeps_the_colour_showing(self):
+        cut = tb.YELLOW_MAX_HUE
+        self.assertEqual(tb.outline_hue_colour(cut - 1, "green"), "green")
+        self.assertEqual(tb.outline_hue_colour(cut + 1, "yellow"), "yellow")
+        self.assertEqual(tb.outline_hue_colour(tb.RED_MAX_HUE + 1, "red"), "red")
+        self.assertEqual(tb.outline_hue_colour(tb.RED_MAX_HUE - 1, "yellow"), "yellow")
+
+    def test_clear_changes_pass_the_dead_zone(self):
+        cut = tb.YELLOW_MAX_HUE
+        self.assertEqual(tb.outline_hue_colour(cut - tb.HUE_DEAD_ZONE, "green"), "yellow")
+        self.assertEqual(tb.outline_hue_colour(cut + tb.HUE_DEAD_ZONE, "yellow"), "green")
+        # Only between neighbouring colours: green to red is never held.
+        self.assertEqual(tb.outline_hue_colour(4, "green"), "red")
+        self.assertEqual(tb.outline_hue_colour(cut - 1, "black"), "yellow")
+
+
+class InventoryTests(unittest.TestCase):
+    """The tab bar check against real recorded screens."""
+
+    def setUp(self):
+        self.clock = FakeClock()
+        self.clock.install(self)
+
+    def status_for(self, name):
+        """name: fixtures health_<name>.png and inventory_<name>.png."""
+        screen = np.zeros((1440, 3440, 3), np.uint8)
+        detector = tb.Detector(_support.FakeCapture(screen=screen))
+        left, top, right, bottom = detector.health_region(3440, 1440)
+        screen[top:bottom, left:right] = fixture(name)
+        tabs = cv2.imread(os.path.join(FIXTURES, f"inventory_{name}.png"))
+        # The recorder saved the tab bar from (455, 5).
+        screen[5:5 + tabs.shape[0], 455:455 + tabs.shape[1]] = tabs
+        for _ in range(tb.INVENTORY_CONFIRM_SAMPLES):
+            self.clock.now += tb.INVENTORY_SAMPLE_INTERVAL
+            status = detector.get_inventory_status()
+        return status
+
+    def test_open_inventory_is_detected(self):
+        self.assertEqual(self.status_for("open"), "In inventory")
+
+    def test_bright_sky_with_figure_showing_is_not_inventory(self):
+        # The tab bar check alone matched here (dark train car under bright
+        # sky); the health figure on screen rules the inventory out.
+        self.assertEqual(self.status_for("sky_not_inventory"), "Not in inventory")
+
+
+class ClassifyTests(unittest.TestCase):
+    def setUp(self):
+        self.detector = tb.Detector(_support.FakeCapture())
+
+    def classify(self, screen):
+        height, width = screen.shape[:2]
+        self.detector.capture = _support.FakeCapture(width, height, screen)
+        return tb.classify_health_figure(*self.detector.capture_health_figure())
+
+    def test_each_colour_is_read(self):
+        colours = dict(zip(tb.LIMB_KEYS, ["green", "yellow", "red", "black", "green", "green", "red"]))
+        visible, read = self.classify(paint_screen({l: BGR[c] for l, c in colours.items()}))
+        self.assertTrue(visible)
+        self.assertEqual(read, colours)
+
+    def test_orange_counts_as_yellow(self):
+        orange = (0, 140, 255)  # hue 16
+        colours = {limb: BGR["green"] for limb in tb.LIMB_KEYS}
+        colours["head"] = orange
+        _, read = self.classify(paint_screen(colours))
+        self.assertEqual(read["head"], "yellow")
+
+    def test_empty_screen_is_hidden(self):
+        self.assertEqual(self.classify(np.zeros((1440, 3440, 3), np.uint8)), (False, {}))
+
+    def test_one_coloured_limb_is_not_enough(self):
+        colours = {limb: (30, 30, 30) for limb in tb.LIMB_KEYS}
+        colours["head"] = BGR["green"]
+        self.assertEqual(self.classify(paint_screen(colours)), (False, {}))
+
+    def test_uniform_coloured_screen_is_hidden(self):
+        screen = np.full((1440, 3440, 3), BGR["red"], np.uint8)
+        self.assertEqual(self.classify(screen), (False, {}))
+
+    def test_wrong_size_frame_is_hidden(self):
+        mask = tb.health_outline_mask()
+        self.assertEqual(
+            tb.classify_health_figure(np.zeros((5, 5, 3), np.uint8), mask), (False, {})
+        )
+
+    def test_works_at_other_resolutions(self):
+        colours = {limb: BGR["green"] for limb in tb.LIMB_KEYS}
+        colours["left_leg"] = BGR["red"]
+        for width, height in RESOLUTIONS:
+            self.detector = tb.Detector(_support.FakeCapture(width, height))
+            visible, read = self.classify(paint_screen(colours, width, height))
+            self.assertTrue(visible, (width, height))
+            self.assertEqual(read["left_leg"], "red", (width, height))
+            self.assertEqual(read["head"], "green", (width, height))
 
 
 class DetectionTests(unittest.TestCase):
     def setUp(self):
-        FakeClock().install(self)
+        self.clock = FakeClock()
+        self.clock.install(self)
+
+    def sample(self, detector):
+        self.clock.now += tb.LIMB_SAMPLE_INTERVAL
+        return detector.get_all_limb_colors()
 
     def test_limb_colours_are_debounced_then_reported(self):
-        bgr = {"green": (40, 200, 40), "red": (30, 30, 220)}
-        colours = {limb: bgr["green"] for limb in tb.CV_LIMB_REGIONS}
-        colours["left_leg"] = bgr["red"]
-        capture = _support.FakeCapture(screen=paint_screen(colours))
-        detector = tb.Detector(capture)
+        colours = {limb: BGR["green"] for limb in tb.LIMB_KEYS}
+        colours["left_leg"] = BGR["red"]
+        detector = tb.Detector(_support.FakeCapture(screen=paint_screen(colours)))
 
-        first = detector.get_all_limb_colors()
+        first = self.sample(detector)
         self.assertEqual(set(first.values()), {None})  # one sample is not enough
-        tb.time.monotonic = lambda: 2000.0
-        second = detector.get_all_limb_colors()
+        second = self.sample(detector)
         self.assertEqual(second["left_leg"], tb.DETECTED_COLOUR_RGB["red"])
         self.assertEqual(second["head"], tb.DETECTED_COLOUR_RGB["green"])
         self.assertFalse(tb.all_limbs_green(second))
         self.assertEqual(detector.get_limb_detection_statuses()["left_leg"], ("Red", "Red"))
+
+    def test_one_capture_per_sample(self):
+        capture = _support.FakeCapture(screen=paint_screen({l: BGR["green"] for l in tb.LIMB_KEYS}))
+        detector = tb.Detector(capture)
+        self.sample(detector)
+        self.assertEqual(len(capture.regions), 1)
+
+    def test_hidden_figure_holds_last_colours(self):
+        green = paint_screen({l: BGR["green"] for l in tb.LIMB_KEYS})
+        capture = _support.FakeCapture(screen=green)
+        detector = tb.Detector(capture)
+        self.sample(detector)
+        self.sample(detector)
+        capture.screen = np.zeros_like(green)  # inventory opened
+        for _ in range(tb.UNKNOWN_HOLD_SAMPLES * 3):
+            colours = self.sample(detector)
+        self.assertTrue(tb.all_limbs_green(colours))
+        self.assertFalse(detector.health_figure_visible)
+        self.assertEqual(
+            detector.get_limb_detection_statuses()["head"], ("Green (hidden)", "Green")
+        )
+
+    def test_unreadable_limb_is_dropped_after_hold(self):
+        colours = {limb: BGR["green"] for limb in tb.LIMB_KEYS}
+        capture = _support.FakeCapture(screen=paint_screen(colours))
+        detector = tb.Detector(capture)
+        self.sample(detector)
+        self.sample(detector)
+        colours["head"] = (200, 200, 200)  # grey: neither coloured nor dark
+        capture.screen = paint_screen(colours)
+        for _ in range(tb.UNKNOWN_HOLD_SAMPLES):
+            self.assertEqual(self.sample(detector)["head"], tb.DETECTED_COLOUR_RGB["green"])
+        self.assertIsNone(self.sample(detector)["head"])
+
+    def test_statuses_before_any_sample(self):
+        detector = tb.Detector(_support.FakeCapture())
+        self.assertEqual(
+            set(detector.get_limb_detection_statuses().values()), {("Checking", "Unknown")}
+        )
+
+    def test_hidden_before_any_colour(self):
+        detector = tb.Detector(_support.FakeCapture())
+        self.sample(detector)
+        self.assertEqual(
+            set(detector.get_limb_detection_statuses().values()), {("Hidden", "Unknown")}
+        )
 
     def test_reset_clears_all_state(self):
         detector = tb.Detector(_support.FakeCapture())
@@ -215,7 +455,7 @@ class DetectionTests(unittest.TestCase):
         detector.get_inventory_status()
         detector.reset()
         self.assertEqual(
-            set(detector.get_limb_detection_statuses().values()), {("Waiting", "Unknown")}
+            set(detector.get_limb_detection_statuses().values()), {("Checking", "Unknown")}
         )
 
 
@@ -232,7 +472,7 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(old_capture.released)
         self.assertIsInstance(detector.capture, tb.ScreenCapture)
         self.assertEqual(
-            set(detector.get_limb_detection_statuses().values()), {("Waiting", "Unknown")}
+            set(detector.get_limb_detection_statuses().values()), {("Checking", "Unknown")}
         )
 
     def test_secondary_monitor_creates_camera_for_its_output(self):
@@ -346,7 +586,7 @@ class GrabTests(unittest.TestCase):
         detector = tb.Detector(capture)
         detector.get_raid_outcome()
         detector.get_inventory_status()
-        detector.capture_limb_sample("head")
+        detector.get_all_limb_colors()
         self.assertEqual(len(capture.regions), 3)
 
 
