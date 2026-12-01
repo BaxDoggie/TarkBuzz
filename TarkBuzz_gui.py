@@ -782,7 +782,11 @@ class TarkBuzzGUI:
             "StatusBarError.TLabel", background=palette["panel"], foreground=palette["error"]
         )
 
-    def _apply_limb_status(self, statuses):
+    def _apply_limb_status(self, statuses, generation=None):
+        # A sample that finishes after Stop Detection must not overwrite
+        # "Stopped" (generation is the monitor run it was taken for).
+        if generation is not None and not self._monitor_active(generation):
+            return
         for limb, (text, style) in statuses.items():
             if limb not in self.limb_status_vars:
                 continue
@@ -799,8 +803,9 @@ class TarkBuzzGUI:
 
     async def sample_limbs(self):
         """Sample limb colours off the event loop and refresh the limb labels."""
+        generation = self.monitor_generation
         colors, statuses = await self.detect(self._sample_limbs_blocking)
-        self.call_in_ui(self._apply_limb_status, statuses)
+        self.call_in_ui(self._apply_limb_status, statuses, generation)
         return colors
 
     def enabled_limb_levels(self, colors):
