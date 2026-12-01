@@ -108,9 +108,9 @@ class TarkBuzzGUI:
         # Tkinter is not thread-safe: the asyncio thread queues UI work here
         # and the Tk main thread runs it (see call_in_ui / _drain_ui_queue).
         self.ui_queue = queue.Queue()
-        # Screen detection blocks (dxcam grabs, sleeps between limb samples),
-        # so it runs on one worker thread, which also serialises access to
-        # the Detector's state.
+        # Screen detection blocks (dxcam grabs and image processing), so it
+        # runs on one worker thread, which also serialises access to the
+        # Detector's state.
         self.detection_executor = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="detection",
@@ -610,7 +610,8 @@ class TarkBuzzGUI:
             frame,
             text=(
                 f"Screen {width}x{height}. Move and resize each group until the "
-                "boxes sit on the game's HUD.\nSaved for this resolution only. "
+                "limb outlines and boxes sit on the game's HUD.\n"
+                "Saved for this resolution only. "
                 "All zeros and 100% is the tuned default."
             ),
             justify=tk.LEFT,
@@ -1312,10 +1313,12 @@ class TarkBuzzGUI:
 
 
 def configure_logging():
-    level = logging.DEBUG if os.environ.get("TARKBUZZ_DEBUG") else logging.INFO
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S")
     root_logger = logging.getLogger()
-    root_logger.setLevel(level)
+    root_logger.setLevel(logging.INFO)
+    # Debug output only from TarkBuzz itself, not from dxcam or asyncio.
+    if os.environ.get("TARKBUZZ_DEBUG"):
+        log.setLevel(logging.DEBUG)
     # A windowed .exe has no console (sys.stderr is None).
     if sys.stderr is not None:
         stream = logging.StreamHandler()

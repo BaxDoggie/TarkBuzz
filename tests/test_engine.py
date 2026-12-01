@@ -532,14 +532,16 @@ class DynamicPatternTests(unittest.TestCase):
 
 
 class FakeCamera:
-    """Returns queued frames, then None (as dxcam does for a still screen)."""
+    """Returns queued whole-screen frames, then None, as dxcam does when no
+    new frame has arrived since its last capture."""
 
     def __init__(self, frames=()):
         self.frames = list(frames)
-        self.regions = []
+        self.grabs = 0
 
-    def grab(self, region):
-        self.regions.append(region)
+    def grab(self, region=None):
+        assert region is None, "ScreenCapture grabs the whole screen"
+        self.grabs += 1
         return self.frames.pop(0) if self.frames else None
 
     def release(self):
@@ -552,30 +554,48 @@ def capture_with(camera):
     return capture
 
 
+def numbered_screen(value_offset=0):
+    """A 6x6 screen whose every pixel is different."""
+    values = np.arange(36, dtype=np.uint8).reshape(6, 6) + value_offset
+    return np.dstack([values] * 3)
+
+
 class GrabTests(unittest.TestCase):
-    def test_still_screen_reuses_last_frame_for_that_region(self):
-        frame = np.full((4, 4, 3), 7, dtype=np.uint8)
-        capture = capture_with(FakeCamera([frame]))
-        first = capture.grab((0, 0, 4, 4))
-        second = capture.grab((0, 0, 4, 4))
-        self.assertIs(first, frame)
-        np.testing.assert_array_equal(second, frame)
-        self.assertIsNot(second, frame)  # a copy, safe to modify
+    def test_region_is_cut_from_the_screen(self):
+        screen = numbered_screen()
+        capture = capture_with(FakeCamera([screen]))
+        np.testing.assert_array_equal(capture.grab((1, 2, 4, 5)), screen[2:5, 1:4])
 
-    def test_cache_is_kept_per_region_across_interleaved_grabs(self):
-        a = np.full((2, 2, 3), 1, dtype=np.uint8)
-        b = np.full((2, 2, 3), 2, dtype=np.uint8)
-        capture = capture_with(FakeCamera([a, b]))
-        capture.grab((0, 0, 2, 2))
-        capture.grab((10, 10, 12, 12))
-        again_a = capture.grab((0, 0, 2, 2))
-        np.testing.assert_array_equal(again_a, a)
+    def test_still_screen_reuses_last_frame(self):
+        screen = numbered_screen()
+        capture = capture_with(FakeCamera([screen]))
+        first = capture.grab((0, 0, 6, 6))
+        second = capture.grab((0, 0, 6, 6))
+        np.testing.assert_array_equal(second, screen)
+        second[:] = 0  # a copy, safe to modify
+        np.testing.assert_array_equal(first, screen)
+        np.testing.assert_array_equal(capture.grab((0, 0, 6, 6)), screen)
 
-    def test_region_never_captured_gives_none(self):
+    def test_second_region_grabbed_straight_after_is_current(self):
+        # dxcam gives None for the second grab of the same frame. The old
+        # per-region cache then returned whatever that region last showed,
+        # possibly seconds old (such as the health figure from before the
+        # inventory was opened).
+        before = numbered_screen()
+        after = numbered_screen(100)
+        camera = FakeCamera([before])
+        capture = capture_with(camera)
+        capture.grab((0, 0, 3, 3))
+        capture.grab((3, 3, 6, 6))
+        camera.frames.append(after)  # the screen changes
+        capture.grab((0, 0, 3, 3))  # takes the new frame
+        np.testing.assert_array_equal(capture.grab((3, 3, 6, 6)), after[3:6, 3:6])
+
+    def test_nothing_captured_yet_gives_none(self):
         self.assertIsNone(capture_with(FakeCamera()).grab((0, 0, 2, 2)))
 
     def test_release_drops_cache(self):
-        capture = capture_with(FakeCamera([np.zeros((2, 2, 3), dtype=np.uint8)]))
+        capture = capture_with(FakeCamera([numbered_screen()]))
         capture.grab((0, 0, 2, 2))
         capture.release()
         capture._camera = FakeCamera()

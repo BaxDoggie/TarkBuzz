@@ -431,7 +431,7 @@ class ScreenCapture:
     def __init__(self, monitor=None):
         self.monitor = None if monitor is None or monitor.primary else monitor
         self._camera = None
-        self._last_frames = {}
+        self._last_frame = None
 
     def resolution(self):
         if self.monitor is None:
@@ -460,26 +460,26 @@ class ScreenCapture:
         return self._camera
 
     def grab(self, region):
-        """Capture a screen region, reusing the last capture if nothing changed.
+        """Capture a screen region from an up-to-date frame of the screen.
 
-        dxcam returns None when nothing on screen changed since the last
-        capture. A still screen (such as the raid results screen with the
-        mouse not moving) would then never give the repeated samples the
-        detectors need. dxcam's own new_frame_only=False fallback only
-        remembers the single most recent region, and TarkBuzz alternates
-        between many regions, so keep one cached frame per region here.
+        dxcam returns None when no new frame arrived since its last capture
+        of any region, which is always the case for a second region grabbed
+        straight after a first. So the whole screen is captured (about 4 ms
+        at 3440x1440) and the latest frame kept: None then means the screen
+        hasn't changed, and that frame is still exactly what is on screen.
+        Each region is cut from it as a copy, safe to modify.
         """
-        region = tuple(int(v) for v in region)
-        frame = self.camera().grab(region=region)
+        frame = self.camera().grab()
         if frame is not None:
-            self._last_frames[region] = frame
-            return frame
-        cached = self._last_frames.get(region)
-        return None if cached is None else cached.copy()
+            self._last_frame = frame
+        if self._last_frame is None:
+            return None
+        left, top, right, bottom = (int(v) for v in region)
+        return self._last_frame[top:bottom, left:right].copy()
 
     def release(self):
         camera, self._camera = self._camera, None
-        self._last_frames.clear()
+        self._last_frame = None
         if camera is not None:
             try:
                 camera.release()
