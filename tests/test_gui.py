@@ -1,5 +1,7 @@
 import asyncio
+import json
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -10,6 +12,7 @@ from unittest import mock
 import _support
 import TarkBuzz as tb
 import TarkBuzz_gui as gui
+import TarkBuzz_settings as settings_store
 
 GREEN = tb.DETECTED_COLOUR_RGB["green"]
 RED = tb.DETECTED_COLOUR_RGB["red"]
@@ -28,7 +31,9 @@ class GuiTestCase(unittest.TestCase):
         }
         self.detect_threads = set()
         self.off_main_tk_writes = []
-        tmp = tempfile.mkdtemp()
+        self.tmp = tempfile.mkdtemp()
+        self.settings_path = os.path.join(self.tmp, "TarkBuzz", "settings.json")
+        self.legacy_db = os.path.join(self.tmp, "old_levels.db")
 
         def fake_colors():
             self.detect_threads.add(threading.current_thread().name)
@@ -43,24 +48,23 @@ class GuiTestCase(unittest.TestCase):
                 test.off_main_tk_writes.append(value)
             return original_set(var, value)
 
-        self.info = mock.MagicMock()
-        self.error = mock.MagicMock()
+        self.detector = tb.Detector(_support.FakeCapture())
         patches = [
-            mock.patch.object(gui, "DB_PATH", os.path.join(tmp, "levels.db")),
-            mock.patch.object(gui.messagebox, "showinfo", self.info),
-            mock.patch.object(gui.messagebox, "showerror", self.error),
+            mock.patch.object(settings_store, "LEGACY_DB_PATH", self.legacy_db),
+            mock.patch.object(tb, "list_monitors", lambda: []),
             mock.patch.object(tk.Variable, "set", guarded_set),
-            mock.patch.object(tb, "get_all_limb_colors", fake_colors),
+            mock.patch.object(self.detector, "get_all_limb_colors", fake_colors),
             mock.patch.object(
-                tb,
+                self.detector,
                 "get_limb_detection_statuses",
                 lambda: {limb: ("Green", "Green") for limb in tb.CV_LIMB_REGIONS},
             ),
-            mock.patch.object(tb, "get_inventory_status", lambda: self.phase["inventory"]),
-            mock.patch.object(tb, "get_raid_outcome", lambda: self.phase["outcome"]),
-            mock.patch.object(tb, "reset_raid_outcome_detection", lambda: None),
-            mock.patch.object(tb, "reset_limb_detection", lambda: None),
-            mock.patch.object(tb, "reset_inventory_detection", lambda: None),
+            mock.patch.object(
+                self.detector, "get_inventory_status", lambda: self.phase["inventory"]
+            ),
+            mock.patch.object(self.detector, "get_raid_outcome", lambda: self.phase["outcome"]),
+            mock.patch.object(self.detector, "reset_raid_outcome_detection", lambda: None),
+            mock.patch.object(self.detector, "reset", lambda: None),
         ]
         for patch in patches:
             patch.start()
@@ -69,18 +73,23 @@ class GuiTestCase(unittest.TestCase):
         self.device = _support.FakeDevice()
         _support.FakeClient.devices = {0: self.device}
         _support.FakeClient.instances = []
+        _support.FakeClient.refuse_connections = False
 
         self.root = tk.Tk()
         self.root.withdraw()
-        self.app = gui.TarkBuzzGUI(self.root)
+        self.app = self.make_app()
         self.statuses = []
         self.app.raid_status_var.trace_add(
             "write", lambda *_: self.statuses.append(self.app.raid_status_var.get())
         )
 
+    def make_app(self):
+        return gui.TarkBuzzGUI(
+            self.root, detector=self.detector, settings_path=self.settings_path
+        )
+
     def tearDown(self):
         self.app.monitoring = False
-        self.app.polling = False
         self.app.loop.call_soon_threadsafe(self.app.loop.stop)
         self.app.detection_executor.shutdown(wait=False)
         for after_id in self.root.tk.call("after", "info"):
@@ -106,13 +115,18 @@ class GuiTestCase(unittest.TestCase):
     def set_phase(self, **values):
         return lambda: self.phase.update(values)
 
+    def on_loop(self, fn, *args):
+        """A step that runs fn(*args) on the asyncio thread."""
+        return lambda: self.app.loop.call_soon_threadsafe(fn, *args)
+
+    def status(self):
+        return self.app.status_var.get()
+
 
 class MonitorTests(GuiTestCase):
     def test_raid_flow_sends_each_level_once(self):
         self.app.raid_vibration_enabled["kia"].set(True)
-        skip_60s = lambda: self.app.loop.call_soon_threadsafe(
-            setattr, self.app, "raid_vibration_until", 0.0
-        )
+        skip_60s = self.on_loop(setattr, self.app, "raid_vibration_until", 0.0)
         self.run_ui(
             {
                 0: self.app.connect_client,
@@ -207,7 +221,62 @@ class MonitorTests(GuiTestCase):
         # monitor: 0 then 0.75; test: 0.75 held for 1 s, then 0;
         # monitor resumes with the now-green limbs, already at 0.
         self.assertEqual(self.device.levels, [0.0, 0.75, 0.75, 0.0])
-        self.assertIn("Vibrated at 0.75", self.info.call_args_list[-1].args[1])
+        self.assertIn("vibrated at 0.75", self.status())
+        self.assertFalse(self.app.testing_vibration)
+
+
+class DetectionWithoutDeviceTests(GuiTestCase):
+    def test_detection_runs_without_a_connection(self):
+        self.run_ui(
+            {0: self.app.toggle_detection, 8: self.set_phase(colors=RED)},
+            ticks=15,
+        )
+        self.assertTrue(self.app.monitoring)
+        self.assertIsNone(self.app.client)
+        self.assertEqual(self.app.limb_status_vars["head"].get(), "Green")
+        self.assertEqual(self.statuses[-1], "Raid status: in raid; monitoring")
+        self.assertEqual(self.app.detection_button.cget("text"), "Stop Detection")
+
+    def test_connecting_keeps_running_detection(self):
+        tasks = []
+        self.run_ui(
+            {
+                0: self.app.toggle_detection,
+                5: lambda: tasks.append(self.app.monitor_task),
+                6: self.set_phase(colors=RED),
+                8: self.app.connect_client,
+            },
+            ticks=18,
+        )
+        self.assertIs(self.app.monitor_task, tasks[0])
+        self.assertEqual(self.app.monitor_generation, 1)
+        self.assertEqual(self.device.levels, [0.75])
+
+    def test_stop_detection_stops_devices_but_stays_connected(self):
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                8: self.set_phase(colors=RED),
+                14: self.app.toggle_detection,
+            },
+            ticks=20,
+        )
+        self.assertEqual(self.device.levels[-1], 0.0)
+        self.assertTrue(self.app.monitor_task.done())
+        self.assertIsNotNone(self.app.client)
+        self.assertEqual(self.app.detection_button.cget("text"), "Start Detection")
+        self.assertEqual(self.app.limb_status_vars["head"].get(), "Stopped")
+
+    def test_test_vibration_needs_detection_running(self):
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                5: self.app.toggle_detection,
+                8: self.app.test_vibration,
+            },
+            ticks=10,
+        )
+        self.assertIn("Start detection first", self.status())
         self.assertFalse(self.app.testing_vibration)
 
 
@@ -230,9 +299,7 @@ class RaidBuzzAndTestTests(GuiTestCase):
 
     def test_raid_buzz_end_does_not_cut_test_short(self):
         self.app.raid_vibration_enabled["kia"].set(True)
-        end_buzz = lambda: self.app.loop.call_soon_threadsafe(
-            setattr, self.app, "raid_vibration_until", 0.0
-        )
+        end_buzz = self.on_loop(setattr, self.app, "raid_vibration_until", 0.0)
         with mock.patch.object(gui, "TEST_VIBRATION_SECONDS", 1):
             self.run_ui(
                 {
@@ -250,7 +317,7 @@ class RaidBuzzAndTestTests(GuiTestCase):
 
 
 class ConnectionTests(GuiTestCase):
-    def test_double_disconnect_shows_no_error(self):
+    def test_double_disconnect_is_harmless(self):
         self.run_ui(
             {
                 0: self.app.connect_client,
@@ -258,15 +325,16 @@ class ConnectionTests(GuiTestCase):
             },
             ticks=10,
         )
-        self.error.assert_not_called()
+        self.assertEqual(self.status(), "Disconnected. Detection stopped.")
         self.assertIsNone(self.app.client)
         self.assertFalse(self.app.disconnecting)
+        self.assertEqual(self.app.connection_var.get(), "Not connected")
 
     def test_disconnect_while_connecting_says_still_connecting(self):
         self.app.connecting = True
         self.app.disconnect()
         self.app.connecting = False
-        self.assertIn("Still connecting", self.info.call_args_list[-1].args[1])
+        self.assertIn("Still connecting", self.status())
 
     def test_second_connect_is_refused(self):
         self.run_ui(
@@ -275,7 +343,23 @@ class ConnectionTests(GuiTestCase):
         )
         self.assertEqual(len(_support.FakeClient.instances), 1)
         self.assertEqual(self.app.monitor_generation, 1)
-        self.assertIn("Already connected", self.info.call_args_list[-1].args[1])
+        self.assertIn("Already connected", self.status())
+
+    def test_connection_failure_is_shown(self):
+        _support.FakeClient.refuse_connections = True
+        self.run_ui({0: self.app.connect_client}, ticks=5)
+        self.assertIsNone(self.app.client)
+        self.assertFalse(self.app.monitoring)
+        self.assertIn("Could not connect", self.status())
+        self.assertEqual(
+            self.app.status_label.cget("style"), "StatusBarError.TLabel"
+        )
+        self.assertEqual(self.app.connection_var.get(), "Not connected")
+
+    def test_connected_shows_device_count(self):
+        self.run_ui({0: self.app.connect_client}, ticks=5)
+        self.assertEqual(self.app.connection_var.get(), "Connected: 1 device")
+        self.assertEqual(self.app.devices_list.get(0, tk.END), ("Fake device",))
 
     def test_disconnect_stops_devices_and_monitor(self):
         self.run_ui(
@@ -308,15 +392,231 @@ class ConnectionTests(GuiTestCase):
         self.assertFalse(self.app.monitor_task.done())
 
 
-class SliderTests(GuiTestCase):
+class ConnectionLossTests(GuiTestCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(gui, "RECONNECT_INTERVAL_SECONDS", 0.3)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def drop(self):
+        client = _support.FakeClient.instances[-1]
+        return self.on_loop(client.server_dropped)
+
+    def test_reconnects_and_resumes_output_after_server_drop(self):
+        def refuse(value):
+            return lambda: setattr(_support.FakeClient, "refuse_connections", value)
+
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                5: self.set_phase(colors=RED),
+                10: lambda: self.drop()(),
+                11: refuse(True),
+                16: refuse(False),
+            },
+            ticks=25,
+        )
+        self.assertGreaterEqual(len(_support.FakeClient.instances), 3)  # failed tries
+        self.assertIs(self.app.client, _support.FakeClient.instances[-1])
+        self.assertTrue(self.app.monitoring)
+        # 0 then 0.75 before the drop, and 0.75 again on the new connection.
+        self.assertEqual(self.device.levels, [0.0, 0.75, 0.75])
+        self.assertEqual(self.status(), "Reconnected to Intiface.")
+        self.assertEqual(self.app.connection_var.get(), "Connected: 1 device")
+
+    def test_drop_is_reported(self):
+        _support.FakeClient.refuse_connections = False
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                5: lambda: self.drop()(),
+                6: lambda: setattr(_support.FakeClient, "refuse_connections", True),
+            },
+            ticks=7,
+        )
+        self.assertIn("Lost connection to Intiface", self.status())
+        self.assertIsNone(self.app.client)
+        self.assertEqual(self.app.devices_list.size(), 0)
+
+    def test_disconnect_stops_reconnecting(self):
+        self.run_ui(
+            {
+                0: lambda: setattr(_support.FakeClient, "refuse_connections", False),
+                1: self.app.connect_client,
+                5: lambda: self.drop()(),
+                6: lambda: setattr(_support.FakeClient, "refuse_connections", True),
+                9: self.app.disconnect,
+            },
+            ticks=20,
+        )
+        attempts = len(_support.FakeClient.instances)
+        self.assertIsNone(self.app.reconnect_task)
+        self.assertFalse(self.app.monitoring)
+        self.assertEqual(self.status(), "Disconnected. Detection stopped.")
+        self.run_ui({}, ticks=8)
+        self.assertEqual(len(_support.FakeClient.instances), attempts)
+
+    def test_user_disconnect_does_not_trigger_reconnect(self):
+        self.run_ui(
+            {0: self.app.connect_client, 5: self.app.disconnect},
+            ticks=12,
+        )
+        self.assertEqual(len(_support.FakeClient.instances), 1)
+        self.assertIsNone(self.app.reconnect_task)
+
+
+class ScanTests(GuiTestCase):
+    def test_scan_starts_and_stops(self):
+        with mock.patch.object(gui, "SCAN_SECONDS", 0.3):
+            self.run_ui(
+                {0: self.app.connect_client, 3: self.app.scan_devices},
+                ticks=10,
+            )
+        self.assertEqual(_support.FakeClient.instances[0].scans, ["start", "stop"])
+        self.assertEqual(self.status(), "Scan finished: 1 device connected.")
+        self.assertFalse(self.app.scanning)
+
+    def test_scan_needs_connection(self):
+        self.app.scan_devices()
+        self.assertIn("Connect to Intiface first", self.status())
+
+
+class SettingsTests(GuiTestCase):
+    def saved(self):
+        self.app._save_settings_now()
+        with open(self.settings_path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_first_run_writes_defaults(self):
+        self.assertEqual(self.saved(), settings_store.defaults())
+
+    def test_every_setting_is_saved(self):
+        self.app.level_vars["red_limb"].set(0.9)
+        self.app.limb_enabled["left_arm"].set(False)
+        self.app.dynamic_buzz_enabled.set(True)
+        self.app.pause_in_inventory.set(False)
+        self.app.raid_vibration_enabled["kia"].set(True)
+        self.app.url_var.set("ws://127.0.0.1:9999")
+        saved = self.saved()
+        self.assertEqual(saved["colour_levels"]["red_limb"], 0.9)
+        self.assertFalse(saved["limbs_enabled"]["left_arm"])
+        self.assertTrue(saved["dynamic_buzz"])
+        self.assertFalse(saved["pause_in_inventory"])
+        self.assertTrue(saved["raid_vibration"]["kia"])
+        self.assertEqual(saved["server_url"], "ws://127.0.0.1:9999")
+
+    def test_saved_settings_are_restored_on_start(self):
+        self.app.level_vars["red_limb"].set(0.9)
+        self.app.limb_enabled["left_arm"].set(False)
+        self.app.raid_vibration_enabled["survived"].set(False)
+        self.app._save_settings_now()
+        app = self.make_app()
+        self.addCleanup(app.loop.call_soon_threadsafe, app.loop.stop)
+        self.assertEqual(app.level_vars["red_limb"].get(), 0.9)
+        self.assertFalse(app.limb_enabled_state["left_arm"])
+        self.assertFalse(app.raid_vibration_state["survived"])
+        self.assertEqual(tb.get_vibration_for_limb("head", RED), 0.9)
+
+    def test_changes_are_saved_automatically(self):
+        self.run_ui(
+            {0: lambda: self.app.limb_enabled["head"].set(False)},
+            ticks=8,
+        )
+        with open(self.settings_path, encoding="utf-8") as f:
+            self.assertFalse(json.load(f)["limbs_enabled"]["head"])
+
     def test_slider_changes_output_level_immediately(self):
         self.app.level_vars["red_limb"].set(0.9)
         self.assertEqual(tb.get_vibration_for_limb("head", RED), 0.9)
+
+    def test_slider_level_is_rounded_to_what_is_shown(self):
+        self.app.level_vars["red_limb"].set(0.73456)
+        self.assertEqual(tb.get_colour_level("red_limb"), 0.73)
 
     def test_reset_restores_default_levels(self):
         self.app.level_vars["red_limb"].set(0.9)
         self.app.reset_to_default()
         self.assertEqual(tb.get_vibration_for_limb("head", RED), 0.75)
+        self.assertEqual(self.saved()["colour_levels"]["red_limb"], 0.75)
+
+
+class LegacyLevelsTests(GuiTestCase):
+    def make_app(self):
+        conn = sqlite3.connect(self.legacy_db)
+        conn.execute("CREATE TABLE levels (color_name TEXT PRIMARY KEY, level REAL)")
+        conn.execute("INSERT INTO levels VALUES ('red_limb', 0.5), ('purple_limb', 0.1)")
+        conn.commit()
+        conn.close()
+        return super().make_app()
+
+    def test_old_levels_are_carried_over(self):
+        self.assertEqual(self.app.level_vars["red_limb"].get(), 0.5)
+        with open(self.settings_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["colour_levels"]["red_limb"], 0.5)
+
+
+class OverlayAndCalibrationTests(GuiTestCase):
+    def attach_canvas(self):
+        self.app.detection_overlay = mock.Mock()
+        self.app.overlay_canvas = tk.Canvas(self.root)
+
+    def test_overlay_draws_what_detection_samples(self):
+        self.attach_canvas()
+        self.app._redraw_overlay()
+        canvas = self.app.overlay_canvas
+        polygons = canvas.find_withtag("all")
+        # 7 limbs + 8 tabs + raid badge, each a shape and a label.
+        self.assertEqual(len(polygons), (7 + 8 + 1) * 2)
+        head_region, angle = self.detector.limb_sample_region("head", 3440, 1440)
+        expected = [
+            c for point in tb._rotated_region_points(head_region, angle) for c in point
+        ]
+        self.assertEqual(
+            [round(c) for c in canvas.coords(polygons[0])], [round(c) for c in expected]
+        )
+        self.app.detection_overlay.geometry.assert_called_with("3440x1440+0+0")
+
+    def test_calibration_moves_detection_and_is_saved(self):
+        with mock.patch.object(self.app, "_show_overlay", self.attach_canvas):
+            self.app.open_calibration()
+        self.app.calibration_window.withdraw()
+        before, _ = self.detector.limb_sample_region("head", 3440, 1440)
+        dx_var, dy_var, scale_var = self.app.calibration_vars["health"]
+        dx_var.set("12")
+        scale_var.set("")  # half-typed: ignored until it is a number again
+        self.assertEqual(self.app.settings["calibration"]["3440x1440"]["health"]["dx"], 12)
+        scale_var.set("100")
+        dy_var.set("-3")
+        after, _ = self.detector.limb_sample_region("head", 3440, 1440)
+        self.assertEqual(after[0], before[0] + 12)
+        self.assertEqual(after[1], before[1] - 3)
+        self.app._save_settings_now()
+        with open(self.settings_path, encoding="utf-8") as f:
+            saved = json.load(f)["calibration"]
+        self.assertEqual(saved, {"3440x1440": {"health": {"dx": 12, "dy": -3, "scale": 1.0}}})
+
+        self.app._reset_calibration("health")
+        self.assertEqual(
+            self.detector.limb_sample_region("head", 3440, 1440)[0], before
+        )
+        self.app._save_settings_now()
+        with open(self.settings_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["calibration"], {})
+
+
+class MonitorChoiceTests(GuiTestCase):
+    def test_missing_saved_monitor_falls_back_to_primary(self):
+        settings = settings_store.defaults()
+        settings["monitor"] = r"\\.\DISPLAY9"
+        settings_store.save(settings, self.settings_path)
+        primary = tb.Monitor(0, 0, r"\\.\DISPLAY1", "Display 1 (primary)", True)
+        other = tb.Monitor(0, 1, r"\\.\DISPLAY2", "Display 2", False)
+        with mock.patch.object(tb, "list_monitors", lambda: [other, primary]):
+            app = self.make_app()
+        self.addCleanup(app.loop.call_soon_threadsafe, app.loop.stop)
+        self.assertEqual(app.monitor_box.current(), 1)
+        self.assertIn("was not found", app.status_var.get())
 
 
 if __name__ == "__main__":

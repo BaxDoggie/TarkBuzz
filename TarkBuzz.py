@@ -1,9 +1,24 @@
-import time
-import cv2
+"""TarkBuzz detection engine and vibration mapping.
+
+Reads Escape from Tarkov's health figure, inventory tabs and raid-end badge
+from the screen (never game memory or files) and turns them into vibration
+levels. All detection state lives in a Detector, which captures through a
+ScreenCapture for one monitor.
+
+Regions and thresholds were tuned by hand at 3440x1440. Do not change the
+detection rules without checking them in game.
+"""
 import ctypes
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import cv2
 import dxcam
 import numpy as np
 
+log = logging.getLogger("tarkbuzz")
 
 Reference_screen_width = 3440
 Reference_screen_height = 1440
@@ -69,16 +84,14 @@ DETECTED_COLOUR_RGB = {
     "red": (255, 0, 0),
     "black": (0, 0, 0),
 }
-_limb_detection_states = {}
-_last_limb_sample_time = 0.0
-_inventory_detection_state = {
-    "confirmed": None,
-    "pending": None,
-    "pending_samples": 0,
-    "last_sample_time": 0.0,
-}
+
+# Limb names in display order, for the UI.
+LIMB_KEYS = tuple(CV_LIMB_REGIONS)
 
 
+# ---------------------------------------------------------------------------
+# Vibration levels
+# ---------------------------------------------------------------------------
 
 # Vibration level for each detected colour. Read at call time, so the GUI
 # can change these through set_colour_levels() while monitoring is running.
@@ -89,27 +102,94 @@ DEFAULT_COLOUR_LEVELS = {
     "black_limb": 1.0,
 }
 COLOUR_LEVEL_KEYS = tuple(DEFAULT_COLOUR_LEVELS)
-green_limb = DEFAULT_COLOUR_LEVELS["green_limb"]
-yellow_limb = DEFAULT_COLOUR_LEVELS["yellow_limb"]
-red_limb = DEFAULT_COLOUR_LEVELS["red_limb"]
-black_limb = DEFAULT_COLOUR_LEVELS["black_limb"]
+_colour_levels = dict(DEFAULT_COLOUR_LEVELS)
 
 
 def set_colour_levels(levels):
     """Update vibration levels from a {'green_limb': 0.0, ...} dict."""
-    for key, value in levels.items():
+    for key in levels:
         if key not in COLOUR_LEVEL_KEYS:
             raise ValueError(f"Unknown colour level: {key}")
-        globals()[key] = min(1.0, max(0.0, float(value)))
+    for key, value in levels.items():
+        _colour_levels[key] = min(1.0, max(0.0, float(value)))
 
-_camera = None
-_raid_outcome_state = {
-    "confirmed": None,
-    "pending": None,
-    "pending_samples": 0,
-    "last_sample_time": 0.0,
-}
 
+def get_colour_level(key):
+    return _colour_levels[key]
+
+
+def get_damage_level_for_color(color):
+    if color is None:
+        return 0.0
+    levels = {
+        DETECTED_COLOUR_RGB["green"]: _colour_levels["green_limb"],
+        DETECTED_COLOUR_RGB["yellow"]: _colour_levels["yellow_limb"],
+        DETECTED_COLOUR_RGB["red"]: _colour_levels["red_limb"],
+        DETECTED_COLOUR_RGB["black"]: _colour_levels["black_limb"],
+    }
+    return levels.get(tuple(color), 0.0)
+
+
+def get_vibration_for_limb(limb_name, color):
+    """Return the vibration level for a CV-classified limb colour.
+
+    limb_name: one of LIMB_KEYS
+    color: canonical RGB tuple, or None when unknown
+    """
+    if limb_name.lower() not in CV_LIMB_REGIONS:
+        raise ValueError(f"Unknown limb: {limb_name}")
+    return get_damage_level_for_color(color)
+
+
+def calculate_dynamic_buzz_pattern(limb_levels_dict):
+    """
+    Generate a dynamic buzz pattern based on multiple limbs' damage levels.
+
+    limb_levels_dict: dict of {limb_name: vibration_level} where vibration_level is 0.0-1.0
+                     green = 0.0 (no damage, ignored in pattern)
+
+    Returns: list of (intensity, duration_ms) tuples representing pulse pattern
+
+    Pattern logic:
+    - Green-only damage produces empty pattern (no buzzing)
+    - Pulses run at the worst limb's level
+    - More damaged limbs give more pulses with shorter gaps
+    """
+    # Filter out green (0.0) damage - we don't create patterns for it
+    non_green_levels = {k: v for k, v in limb_levels_dict.items() if v > 0.0}
+
+    if not non_green_levels:
+        # No damage, return empty pattern
+        return []
+
+    num_damages = len(non_green_levels)
+    max_level = max(non_green_levels.values())
+
+    # Base pulse cycle times (in milliseconds)
+    base_on_time = 150
+    base_off_time = 100
+
+    # Adjust pulse frequency based on damage count and severity
+    # More damage = faster pulsing; higher severity = longer on-time
+    on_time = base_on_time + int(max_level * 100)  # Critical damage has longer pulses
+    off_time = max(50, base_off_time - int(num_damages * 15))  # More damage = shorter gaps
+
+    # Number of pulses based on severity
+    num_pulses = 2 + num_damages  # At least 2 pulses, more for multiple damages
+
+    # Build pattern: alternate on and off
+    pattern = []
+    for i in range(num_pulses):
+        pattern.append((max_level, on_time))  # Pulse on at max damage level
+        if i < num_pulses - 1:  # Don't add final off-time
+            pattern.append((0.0, off_time))  # Pulse off
+
+    return pattern
+
+
+# ---------------------------------------------------------------------------
+# Screen geometry (pure functions)
+# ---------------------------------------------------------------------------
 
 def enable_dpi_awareness():
     """Make Windows report real pixel sizes, matching what dxcam captures.
@@ -130,37 +210,7 @@ def enable_dpi_awareness():
 enable_dpi_awareness()
 
 
-def get_camera():
-    """Create the dxcam capture on first use instead of at import time."""
-    global _camera
-    if _camera is None:
-        _camera = dxcam.create(output_color="BGR")
-    return _camera
-
-
-_last_frames = {}
-
-
-def _grab(region):
-    """Capture a screen region, reusing the last capture if nothing changed.
-
-    dxcam returns None when nothing on screen changed since the last
-    capture. A still screen (such as the raid results screen with the mouse
-    not moving) would then never give the repeated samples the detectors
-    need. dxcam's own new_frame_only=False fallback only remembers the
-    single most recent region, and TarkBuzz alternates between many
-    regions, so keep one cached frame per region here instead.
-    """
-    region = tuple(int(v) for v in region)
-    frame = get_camera().grab(region=region)
-    if frame is not None:
-        _last_frames[region] = frame
-        return frame
-    cached = _last_frames.get(region)
-    return None if cached is None else cached.copy()
-
-
-def get_screen_resolution():
+def get_primary_resolution():
     return (
         ctypes.windll.user32.GetSystemMetrics(0),
         ctypes.windll.user32.GetSystemMetrics(1),
@@ -215,6 +265,291 @@ def _region_bounds(regions):
     )
 
 
+def _rotated_region_points(region, angle_degrees):
+    left, top, right, bottom = region
+    center_x = (left + right) / 2
+    center_y = (top + bottom) / 2
+    half_width = (right - left) / 2
+    half_height = (bottom - top) / 2
+    angle = np.deg2rad(angle_degrees)
+    width_axis = (np.cos(angle), np.sin(angle))
+    height_axis = (-np.sin(angle), np.cos(angle))
+    return [
+        (
+            center_x - half_width * width_axis[0] - half_height * height_axis[0],
+            center_y - half_width * width_axis[1] - half_height * height_axis[1],
+        ),
+        (
+            center_x + half_width * width_axis[0] - half_height * height_axis[0],
+            center_y + half_width * width_axis[1] - half_height * height_axis[1],
+        ),
+        (
+            center_x + half_width * width_axis[0] + half_height * height_axis[0],
+            center_y + half_width * width_axis[1] + half_height * height_axis[1],
+        ),
+        (
+            center_x - half_width * width_axis[0] + half_height * height_axis[0],
+            center_y - half_width * width_axis[1] + half_height * height_axis[1],
+        ),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Calibration
+# ---------------------------------------------------------------------------
+
+# Each group of regions can be nudged and resized as one, on top of the
+# normal scaling, for screens where the tuned regions do not line up.
+CALIBRATION_GROUPS = {
+    "health": "Health figure",
+    "inventory": "Inventory tabs",
+    "raid": "Raid outcome badge",
+}
+CALIBRATION_SCALE_RANGE = (0.5, 2.0)
+CALIBRATION_OFFSET_LIMIT = 2000
+
+
+@dataclass(frozen=True)
+class GroupCalibration:
+    """Move a group of regions by (dx, dy) screen pixels and resize it by
+    scale around the group's centre. The default changes nothing."""
+
+    dx: int = 0
+    dy: int = 0
+    scale: float = 1.0
+
+    @property
+    def is_identity(self):
+        return self.dx == 0 and self.dy == 0 and self.scale == 1.0
+
+    @classmethod
+    def from_dict(cls, data):
+        """Build from saved settings, clamping out-of-range values."""
+        limit = CALIBRATION_OFFSET_LIMIT
+        low, high = CALIBRATION_SCALE_RANGE
+        return cls(
+            dx=max(-limit, min(limit, int(data.get("dx", 0)))),
+            dy=max(-limit, min(limit, int(data.get("dy", 0)))),
+            scale=max(low, min(high, float(data.get("scale", 1.0)))),
+        )
+
+    def to_dict(self):
+        return {"dx": self.dx, "dy": self.dy, "scale": self.scale}
+
+
+IDENTITY_CALIBRATION = GroupCalibration()
+
+
+def calibrate_regions(regions, calibration):
+    """Apply a GroupCalibration to already-scaled regions.
+
+    Returns the regions unchanged (the same tuples) for the default
+    calibration, so detection is exactly as tuned unless the user
+    calibrates.
+    """
+    if calibration.is_identity:
+        return list(regions)
+    left, top, right, bottom = _region_bounds(regions)
+    center_x = (left + right) / 2
+    center_y = (top + bottom) / 2
+    scale = calibration.scale
+
+    def move_x(x):
+        return int(round(center_x + (x - center_x) * scale + calibration.dx))
+
+    def move_y(y):
+        return int(round(center_y + (y - center_y) * scale + calibration.dy))
+
+    return [
+        (move_x(l), move_y(t), move_x(r), move_y(b))
+        for l, t, r, b in regions
+    ]
+
+
+def resolution_key(width, height):
+    return f"{width}x{height}"
+
+
+# ---------------------------------------------------------------------------
+# Monitors and screen capture
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Monitor:
+    """One display that dxcam can capture."""
+
+    device_idx: int
+    output_idx: int
+    name: str  # Windows device name, such as \\.\DISPLAY2; stable across runs
+    label: str
+    primary: bool
+    output: Any = field(default=None, repr=False, compare=False)
+
+    def desktop_rect(self):
+        """(left, top, width, height) in desktop pixels, read live."""
+        self.output.update_desc()
+        rect = self.output.desc.DesktopCoordinates
+        return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def list_monitors():
+    """Return the monitors dxcam can capture, or [] if they can't be listed.
+
+    dxcam enumerates outputs once at import; this reads that list so that
+    device/output indices match what dxcam.create() expects.
+    """
+    try:
+        factory = vars(dxcam)["__factory"]
+        monitors = []
+        for device_idx, outputs in enumerate(factory.outputs):
+            for output_idx, output in enumerate(outputs):
+                output.update_desc()
+                metadata = factory.output_metadata.get(output.devicename) or []
+                primary = bool(metadata[1]) if len(metadata) > 1 else False
+                friendly = ""
+                if len(metadata) > 2 and metadata[2]:
+                    friendly = metadata[2][0][1]
+                width, height = output.resolution
+                number = output.devicename.replace("\\\\.\\DISPLAY", "")
+                label = f"Display {number}: {friendly or output.devicename} {width}x{height}"
+                if primary:
+                    label += " (primary)"
+                monitors.append(Monitor(
+                    device_idx, output_idx, output.devicename, label, primary, output,
+                ))
+        return monitors
+    except Exception as e:
+        log.warning("Could not list monitors: %s", e)
+        return []
+
+
+class ScreenCapture:
+    """dxcam capture of one monitor (the primary one when monitor is None)."""
+
+    def __init__(self, monitor=None):
+        self.monitor = None if monitor is None or monitor.primary else monitor
+        self._camera = None
+        self._last_frames = {}
+
+    def resolution(self):
+        if self.monitor is None:
+            return get_primary_resolution()
+        _, _, width, height = self.monitor.desktop_rect()
+        return width, height
+
+    def origin(self):
+        """Top-left of this monitor on the desktop, for placing overlays."""
+        if self.monitor is None:
+            return 0, 0
+        left, top, _, _ = self.monitor.desktop_rect()
+        return left, top
+
+    def camera(self):
+        """Create the dxcam capture on first use instead of at import time."""
+        if self._camera is None:
+            if self.monitor is None:
+                self._camera = dxcam.create(output_color="BGR")
+            else:
+                self._camera = dxcam.create(
+                    device_idx=self.monitor.device_idx,
+                    output_idx=self.monitor.output_idx,
+                    output_color="BGR",
+                )
+        return self._camera
+
+    def grab(self, region):
+        """Capture a screen region, reusing the last capture if nothing changed.
+
+        dxcam returns None when nothing on screen changed since the last
+        capture. A still screen (such as the raid results screen with the
+        mouse not moving) would then never give the repeated samples the
+        detectors need. dxcam's own new_frame_only=False fallback only
+        remembers the single most recent region, and TarkBuzz alternates
+        between many regions, so keep one cached frame per region here.
+        """
+        region = tuple(int(v) for v in region)
+        frame = self.camera().grab(region=region)
+        if frame is not None:
+            self._last_frames[region] = frame
+            return frame
+        cached = self._last_frames.get(region)
+        return None if cached is None else cached.copy()
+
+    def release(self):
+        camera, self._camera = self._camera, None
+        self._last_frames.clear()
+        if camera is not None:
+            try:
+                camera.release()
+            except Exception as e:
+                log.warning("Could not release screen capture: %s", e)
+
+
+# ---------------------------------------------------------------------------
+# Colour classification (pure functions)
+# ---------------------------------------------------------------------------
+
+def get_colour_percentages(frame):
+    if frame is None or frame.size == 0:
+        return {}
+
+    if frame.shape[-1] == 4:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    r, g, b = cv2.split(rgb)
+    hue, saturation, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    red_channel = r.astype(np.int16)
+    green_channel = g.astype(np.int16)
+    blue_channel = b.astype(np.int16)
+
+    green = (
+        (green_channel > red_channel + 20) &
+        (green_channel > blue_channel + 20) &
+        (green_channel >= 50)
+    )
+    yellow = (
+        (hue >= 10) & (hue <= 35) &
+        (saturation >= 60) & (value >= 80)
+    )
+    red = (
+        ((hue < 10) | (hue > 170)) &
+        (saturation >= 60) & (value >= 80)
+    )
+    black = (value < 130) & (saturation < 80)
+
+    total_pixels = frame.shape[0] * frame.shape[1]
+    return {
+        "green": cv2.countNonZero(green.astype(np.uint8)) / total_pixels,
+        "yellow": cv2.countNonZero(yellow.astype(np.uint8)) / total_pixels,
+        "red": cv2.countNonZero(red.astype(np.uint8)) / total_pixels,
+        "black": cv2.countNonZero(black.astype(np.uint8)) / total_pixels,
+    }
+
+
+def detect_health_level(frame, minimum_percentage):
+    percentages = get_colour_percentages(frame)
+    if not percentages:
+        return None
+
+    candidates = {
+        0.0: percentages["green"],
+        0.25: percentages["yellow"],
+        0.5: percentages["red"],
+        1.0: percentages["black"],
+    }
+    level, percentage = max(candidates.items(), key=lambda item: item[1])
+    return level if percentage >= minimum_percentage else None
+
+
+def all_limbs_green(colors):
+    """Return True only when every limb region in colors is detected as green."""
+    return all(
+        colors.get(limb) == DETECTED_COLOUR_RGB["green"]
+        for limb in CV_LIMB_REGIONS
+    )
+
+
 def _sample_region(frame, capture_region, sample_region, inset):
     left, top, right, bottom = inset_region(sample_region, inset)
     capture_left, capture_top, _, _ = capture_region
@@ -246,72 +581,6 @@ def _dark_pixel_ratio(frame, capture_region, sample_region, inset):
     grayscale = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY)
     dark_pixels = grayscale < 100
     return cv2.countNonZero(dark_pixels.astype(np.uint8)) / dark_pixels.size
-
-
-def get_inventory_status():
-    """Return Checking, In inventory, or Not in inventory."""
-    state = _inventory_detection_state
-    now = time.monotonic()
-    if now - state["last_sample_time"] >= INVENTORY_SAMPLE_INTERVAL:
-        state["last_sample_time"] = now
-        screen_width, screen_height = get_screen_resolution()
-        scaled_tabs = {
-            name: scale_region(region, screen_width, screen_height)
-            for name, region in INVENTORY_TAB_REGIONS.items()
-        }
-        inset = detection_inset(screen_width, screen_height)
-        capture_region = _region_bounds(list(scaled_tabs.values()))
-        frame = _grab(capture_region)
-        if frame is not None:
-            tab_scores = {
-                name: _bright_neutral_ratio(
-                    frame,
-                    capture_region,
-                    region,
-                    inset=inset,
-                )
-                for name, region in scaled_tabs.items()
-            }
-            ranked_tabs = sorted(
-                tab_scores.items(),
-                key=lambda item: item[1],
-                reverse=True,
-            )
-            selected_tab_ratio = ranked_tabs[0][1]
-            tab_contrast = selected_tab_ratio - ranked_tabs[1][1]
-            tab_bar_dark_ratio = _dark_pixel_ratio(
-                frame,
-                capture_region,
-                capture_region,
-                inset=inset,
-            )
-            detected_inventory = (
-                selected_tab_ratio >= INVENTORY_MIN_TAB_WHITE_RATIO
-                and tab_contrast >= INVENTORY_MIN_TAB_CONTRAST
-                and tab_bar_dark_ratio >= INVENTORY_MIN_TAB_BAR_DARK_RATIO
-            )
-
-            if detected_inventory == state["pending"]:
-                state["pending_samples"] += 1
-            else:
-                state["pending"] = detected_inventory
-                state["pending_samples"] = 1
-
-            if state["pending_samples"] >= INVENTORY_CONFIRM_SAMPLES:
-                state["confirmed"] = detected_inventory
-
-    if state["confirmed"] is None:
-        return "Checking"
-    return "In inventory" if state["confirmed"] else "Not in inventory"
-
-
-def reset_inventory_detection():
-    _inventory_detection_state.update({
-        "confirmed": None,
-        "pending": None,
-        "pending_samples": 0,
-        "last_sample_time": 0.0,
-    })
 
 
 def _raid_badge_detected(
@@ -422,369 +691,352 @@ def _detect_raid_badge(frame, outcome):
     return detected, metrics
 
 
-def get_raid_outcome():
-    """Return a raid outcome after three matching samples, or None while checking."""
-    now = time.monotonic()
-    if now - _raid_outcome_state["last_sample_time"] < RAID_OUTCOME_SAMPLE_INTERVAL:
-        return _raid_outcome_state["confirmed"]
-    _raid_outcome_state["last_sample_time"] = now
+# ---------------------------------------------------------------------------
+# Detector: all stateful, debounced detection
+# ---------------------------------------------------------------------------
 
-    screen_width, screen_height = get_screen_resolution()
-    scaled_region = scale_region(
-        RAID_OUTCOME_REGION,
-        screen_width,
-        screen_height,
-    )
-    frame = _grab(
-        inset_region(scaled_region, detection_inset(screen_width, screen_height))
-    )
-    if frame is None:
-        return _raid_outcome_state["confirmed"]
-
-    detected_outcomes = [
-        outcome
-        for outcome in ("kia", "survived", "run_through")
-        if _detect_raid_badge(frame, outcome)[0]
-    ]
-    if len(detected_outcomes) > 1:
-        candidate = "ambiguous"
-    elif detected_outcomes:
-        candidate = detected_outcomes[0]
-    else:
-        candidate = "none"
-
-    if candidate == _raid_outcome_state["pending"]:
-        _raid_outcome_state["pending_samples"] += 1
-    else:
-        _raid_outcome_state["pending"] = candidate
-        _raid_outcome_state["pending_samples"] = 1
-
-    if _raid_outcome_state["pending_samples"] >= RAID_OUTCOME_CONFIRM_SAMPLES:
-        _raid_outcome_state["confirmed"] = candidate
-    return _raid_outcome_state["confirmed"]
-
-
-def reset_raid_outcome_detection():
-    _raid_outcome_state.update({
+def _new_confirm_state():
+    return {
         "confirmed": None,
         "pending": None,
         "pending_samples": 0,
         "last_sample_time": 0.0,
-    })
-
-
-def _rotated_region_points(region, angle_degrees):
-    left, top, right, bottom = region
-    center_x = (left + right) / 2
-    center_y = (top + bottom) / 2
-    half_width = (right - left) / 2
-    half_height = (bottom - top) / 2
-    angle = np.deg2rad(angle_degrees)
-    width_axis = (np.cos(angle), np.sin(angle))
-    height_axis = (-np.sin(angle), np.cos(angle))
-    return [
-        (
-            center_x - half_width * width_axis[0] - half_height * height_axis[0],
-            center_y - half_width * width_axis[1] - half_height * height_axis[1],
-        ),
-        (
-            center_x + half_width * width_axis[0] - half_height * height_axis[0],
-            center_y + half_width * width_axis[1] - half_height * height_axis[1],
-        ),
-        (
-            center_x + half_width * width_axis[0] + half_height * height_axis[0],
-            center_y + half_width * width_axis[1] + half_height * height_axis[1],
-        ),
-        (
-            center_x - half_width * width_axis[0] + half_height * height_axis[0],
-            center_y - half_width * width_axis[1] + half_height * height_axis[1],
-        ),
-    ]
-
-
-def _capture_limb_sample(limb):
-    screen_width, screen_height = get_screen_resolution()
-    region, angle_degrees = CV_LIMB_REGIONS[limb]
-    scaled_region = scale_region(region, screen_width, screen_height)
-    sample_region = inset_region(
-        scaled_region,
-        detection_inset(screen_width, screen_height),
-    )
-    sample_points = _rotated_region_points(sample_region, angle_degrees)
-    capture_region = (
-        int(np.floor(min(point[0] for point in sample_points))),
-        int(np.floor(min(point[1] for point in sample_points))),
-        int(np.ceil(max(point[0] for point in sample_points))),
-        int(np.ceil(max(point[1] for point in sample_points))),
-    )
-    frame = _grab(capture_region)
-    if frame is None:
-        return None
-
-    source_points = np.array(
-        [
-            (x - capture_region[0], y - capture_region[1])
-            for x, y in sample_points
-        ],
-        dtype=np.float32,
-    )
-    output_width = sample_region[2] - sample_region[0]
-    output_height = sample_region[3] - sample_region[1]
-    destination_points = np.array(
-        [
-            (0, 0),
-            (output_width - 1, 0),
-            (output_width - 1, output_height - 1),
-            (0, output_height - 1),
-        ],
-        dtype=np.float32,
-    )
-    transform = cv2.getPerspectiveTransform(source_points, destination_points)
-    return cv2.warpPerspective(
-        frame,
-        transform,
-        (output_width, output_height),
-    )
-
-
-def all_limbs_green(colors):
-    """Return True only when every limb region in colors is detected as green."""
-    return all(
-        colors.get(limb) == DETECTED_COLOUR_RGB["green"]
-        for limb in CV_LIMB_REGIONS
-    )
-
-
-def get_colour_percentages(frame):
-    if frame is None or frame.size == 0:
-        return {}
-
-    if frame.shape[-1] == 4:
-        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
-
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    r, g, b = cv2.split(rgb)
-    hue, saturation, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
-    red_channel = r.astype(np.int16)
-    green_channel = g.astype(np.int16)
-    blue_channel = b.astype(np.int16)
-
-    green = (
-        (green_channel > red_channel + 20) &
-        (green_channel > blue_channel + 20) &
-        (green_channel >= 50)
-    )
-    yellow = (
-        (hue >= 10) & (hue <= 35) &
-        (saturation >= 60) & (value >= 80)
-    )
-    red = (
-        ((hue < 10) | (hue > 170)) &
-        (saturation >= 60) & (value >= 80)
-    )
-    black = (value < 130) & (saturation < 80)
-
-    total_pixels = frame.shape[0] * frame.shape[1]
-    return {
-        "green": cv2.countNonZero(green.astype(np.uint8)) / total_pixels,
-        "yellow": cv2.countNonZero(yellow.astype(np.uint8)) / total_pixels,
-        "red": cv2.countNonZero(red.astype(np.uint8)) / total_pixels,
-        "black": cv2.countNonZero(black.astype(np.uint8)) / total_pixels,
     }
 
 
-def detect_health_level(frame, minimum_percentage):
-    percentages = get_colour_percentages(frame)
-    if not percentages:
-        return None
+class Detector:
+    """Debounced detection of limb colours, inventory and raid outcome.
 
-    candidates = {
-        0.0: percentages["green"],
-        0.25: percentages["yellow"],
-        0.5: percentages["red"],
-        1.0: percentages["black"],
-    }
-    level, percentage = max(candidates.items(), key=lambda item: item[1])
-    return level if percentage >= minimum_percentage else None
+    Not thread-safe: call it from one thread (the GUI uses a single
+    detection worker). set_calibrations() may be called from any thread.
+    """
 
+    def __init__(self, capture=None):
+        self.capture = capture if capture is not None else ScreenCapture()
+        # {"3440x1440": {"health": GroupCalibration, ...}, ...}
+        self._calibrations = {}
+        self.reset()
 
-def detect_limb_colour(frame, limb):
-    state = _limb_detection_states.setdefault(
-        limb,
-        {"last": None, "unknown_samples": 0, "pending": None, "pending_samples": 0},
-    )
-    if frame is None:
-        current_colour = (
-            state["last"]
-            if state["last"] is not None
-            and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
-            else None
+    # -- configuration ------------------------------------------------------
+
+    def set_monitor(self, monitor):
+        """Capture from another monitor (None for the primary one)."""
+        self.capture.release()
+        self.capture = ScreenCapture(monitor)
+        self.reset()
+
+    def set_calibrations(self, calibrations):
+        """Set calibrations as {resolution_key: {group: GroupCalibration}}."""
+        self._calibrations = {
+            key: dict(groups) for key, groups in calibrations.items()
+        }
+
+    def calibration_for(self, group, width, height):
+        groups = self._calibrations.get(resolution_key(width, height), {})
+        return groups.get(group, IDENTITY_CALIBRATION)
+
+    def screen_size(self):
+        return self.capture.resolution()
+
+    # -- regions (shared by detection and the on-screen overlay) ------------
+
+    def _group_inset(self, group, width, height):
+        inset = detection_inset(width, height)
+        scale = self.calibration_for(group, width, height).scale
+        if scale == 1.0:
+            return inset
+        return max(1, round(inset * scale))
+
+    def limb_regions(self, width, height):
+        """{limb: (scaled_region, angle)} before the detection inset."""
+        names = list(CV_LIMB_REGIONS)
+        scaled = calibrate_regions(
+            [
+                scale_region(CV_LIMB_REGIONS[name][0], width, height)
+                for name in names
+            ],
+            self.calibration_for("health", width, height),
         )
-        return DETECTED_COLOUR_RGB.get(current_colour)
+        return {
+            name: (region, CV_LIMB_REGIONS[name][1])
+            for name, region in zip(names, scaled)
+        }
 
-    detected_level = detect_health_level(
-        frame,
-        minimum_percentage=MIN_COLOUR_PERCENTAGE,
-    )
-    detected_colour = _DAMAGE_COLOURS_BY_LEVEL.get(detected_level)
+    def limb_sample_region(self, limb, width, height):
+        """(sample_region, angle) for one limb, with the inset applied."""
+        region, angle = self.limb_regions(width, height)[limb]
+        inset = self._group_inset("health", width, height)
+        return inset_region(region, inset), angle
 
-    if detected_colour is None:
-        state["unknown_samples"] += 1
-        current_colour = (
-            state["last"]
-            if state["last"] is not None
-            and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
-            else None
+    def inventory_tab_regions(self, width, height):
+        """{tab: scaled_region} before the detection inset."""
+        names = list(INVENTORY_TAB_REGIONS)
+        scaled = calibrate_regions(
+            [
+                scale_region(INVENTORY_TAB_REGIONS[name], width, height)
+                for name in names
+            ],
+            self.calibration_for("inventory", width, height),
         )
-    else:
-        state["unknown_samples"] = 0
-        if detected_colour == state["last"]:
-            state["pending"] = None
-            state["pending_samples"] = 0
+        return dict(zip(names, scaled))
+
+    def inventory_inset(self, width, height):
+        return self._group_inset("inventory", width, height)
+
+    def raid_outcome_region(self, width, height):
+        """The raid badge capture region, with the inset applied."""
+        (region,) = calibrate_regions(
+            [scale_region(RAID_OUTCOME_REGION, width, height)],
+            self.calibration_for("raid", width, height),
+        )
+        return inset_region(region, self._group_inset("raid", width, height))
+
+    # -- reset ----------------------------------------------------------------
+
+    def reset(self):
+        self.reset_limb_detection()
+        self.reset_inventory_detection()
+        self.reset_raid_outcome_detection()
+
+    def reset_limb_detection(self):
+        self._limb_states = {}
+        self._last_limb_sample_time = 0.0
+
+    def reset_inventory_detection(self):
+        self._inventory_state = _new_confirm_state()
+
+    def reset_raid_outcome_detection(self):
+        self._raid_outcome_state = _new_confirm_state()
+
+    # -- inventory --------------------------------------------------------------
+
+    def get_inventory_status(self):
+        """Return Checking, In inventory, or Not in inventory."""
+        state = self._inventory_state
+        now = time.monotonic()
+        if now - state["last_sample_time"] >= INVENTORY_SAMPLE_INTERVAL:
+            state["last_sample_time"] = now
+            screen_width, screen_height = self.capture.resolution()
+            scaled_tabs = self.inventory_tab_regions(screen_width, screen_height)
+            inset = self.inventory_inset(screen_width, screen_height)
+            capture_region = _region_bounds(list(scaled_tabs.values()))
+            frame = self.capture.grab(capture_region)
+            if frame is not None:
+                tab_scores = {
+                    name: _bright_neutral_ratio(
+                        frame,
+                        capture_region,
+                        region,
+                        inset=inset,
+                    )
+                    for name, region in scaled_tabs.items()
+                }
+                ranked_tabs = sorted(
+                    tab_scores.items(),
+                    key=lambda item: item[1],
+                    reverse=True,
+                )
+                selected_tab_ratio = ranked_tabs[0][1]
+                tab_contrast = selected_tab_ratio - ranked_tabs[1][1]
+                tab_bar_dark_ratio = _dark_pixel_ratio(
+                    frame,
+                    capture_region,
+                    capture_region,
+                    inset=inset,
+                )
+                detected_inventory = (
+                    selected_tab_ratio >= INVENTORY_MIN_TAB_WHITE_RATIO
+                    and tab_contrast >= INVENTORY_MIN_TAB_CONTRAST
+                    and tab_bar_dark_ratio >= INVENTORY_MIN_TAB_BAR_DARK_RATIO
+                )
+
+                if detected_inventory == state["pending"]:
+                    state["pending_samples"] += 1
+                else:
+                    state["pending"] = detected_inventory
+                    state["pending_samples"] = 1
+
+                if state["pending_samples"] >= INVENTORY_CONFIRM_SAMPLES:
+                    state["confirmed"] = detected_inventory
+
+        if state["confirmed"] is None:
+            return "Checking"
+        return "In inventory" if state["confirmed"] else "Not in inventory"
+
+    # -- raid outcome ---------------------------------------------------------
+
+    def get_raid_outcome(self):
+        """Return a raid outcome after three matching samples, or None while checking."""
+        state = self._raid_outcome_state
+        now = time.monotonic()
+        if now - state["last_sample_time"] < RAID_OUTCOME_SAMPLE_INTERVAL:
+            return state["confirmed"]
+        state["last_sample_time"] = now
+
+        screen_width, screen_height = self.capture.resolution()
+        frame = self.capture.grab(
+            self.raid_outcome_region(screen_width, screen_height)
+        )
+        if frame is None:
+            return state["confirmed"]
+
+        detected_outcomes = [
+            outcome
+            for outcome in ("kia", "survived", "run_through")
+            if _detect_raid_badge(frame, outcome)[0]
+        ]
+        if len(detected_outcomes) > 1:
+            candidate = "ambiguous"
+        elif detected_outcomes:
+            candidate = detected_outcomes[0]
         else:
-            if detected_colour == state["pending"]:
-                state["pending_samples"] += 1
-            else:
-                state["pending"] = detected_colour
-                state["pending_samples"] = 1
+            candidate = "none"
 
-            if state["pending_samples"] >= COLOUR_CHANGE_SAMPLES:
-                state["last"] = detected_colour
+        if candidate == state["pending"]:
+            state["pending_samples"] += 1
+        else:
+            state["pending"] = candidate
+            state["pending_samples"] = 1
+
+        if state["pending_samples"] >= RAID_OUTCOME_CONFIRM_SAMPLES:
+            state["confirmed"] = candidate
+        return state["confirmed"]
+
+    # -- limbs ----------------------------------------------------------------
+
+    def capture_limb_sample(self, limb):
+        screen_width, screen_height = self.capture.resolution()
+        sample_region, angle_degrees = self.limb_sample_region(
+            limb, screen_width, screen_height
+        )
+        sample_points = _rotated_region_points(sample_region, angle_degrees)
+        capture_region = (
+            int(np.floor(min(point[0] for point in sample_points))),
+            int(np.floor(min(point[1] for point in sample_points))),
+            int(np.ceil(max(point[0] for point in sample_points))),
+            int(np.ceil(max(point[1] for point in sample_points))),
+        )
+        frame = self.capture.grab(capture_region)
+        if frame is None:
+            return None
+
+        source_points = np.array(
+            [
+                (x - capture_region[0], y - capture_region[1])
+                for x, y in sample_points
+            ],
+            dtype=np.float32,
+        )
+        output_width = sample_region[2] - sample_region[0]
+        output_height = sample_region[3] - sample_region[1]
+        destination_points = np.array(
+            [
+                (0, 0),
+                (output_width - 1, 0),
+                (output_width - 1, output_height - 1),
+                (0, output_height - 1),
+            ],
+            dtype=np.float32,
+        )
+        transform = cv2.getPerspectiveTransform(source_points, destination_points)
+        return cv2.warpPerspective(
+            frame,
+            transform,
+            (output_width, output_height),
+        )
+
+    def detect_limb_colour(self, frame, limb):
+        state = self._limb_states.setdefault(
+            limb,
+            {"last": None, "unknown_samples": 0, "pending": None, "pending_samples": 0},
+        )
+        if frame is None:
+            current_colour = (
+                state["last"]
+                if state["last"] is not None
+                and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
+                else None
+            )
+            return DETECTED_COLOUR_RGB.get(current_colour)
+
+        detected_level = detect_health_level(
+            frame,
+            minimum_percentage=MIN_COLOUR_PERCENTAGE,
+        )
+        detected_colour = _DAMAGE_COLOURS_BY_LEVEL.get(detected_level)
+
+        if detected_colour is None:
+            state["unknown_samples"] += 1
+            current_colour = (
+                state["last"]
+                if state["last"] is not None
+                and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
+                else None
+            )
+        else:
+            state["unknown_samples"] = 0
+            if detected_colour == state["last"]:
                 state["pending"] = None
                 state["pending_samples"] = 0
+            else:
+                if detected_colour == state["pending"]:
+                    state["pending_samples"] += 1
+                else:
+                    state["pending"] = detected_colour
+                    state["pending_samples"] = 1
 
-        current_colour = state["last"]
+                if state["pending_samples"] >= COLOUR_CHANGE_SAMPLES:
+                    state["last"] = detected_colour
+                    state["pending"] = None
+                    state["pending_samples"] = 0
 
-    return DETECTED_COLOUR_RGB.get(current_colour)
+            current_colour = state["last"]
 
+        return DETECTED_COLOUR_RGB.get(current_colour)
 
-def get_all_limb_colors():
-    global _last_limb_sample_time
+    def get_all_limb_colors(self):
+        limbs = tuple(CV_LIMB_REGIONS)
+        now = time.monotonic()
+        if limbs and now - self._last_limb_sample_time >= LIMB_SAMPLE_INTERVAL:
+            self._last_limb_sample_time = now
+            # Spread region grabs across the 0.5-second sample interval.
+            capture_spacing = LIMB_SAMPLE_INTERVAL / len(limbs)
+            for index, limb in enumerate(limbs):
+                frame = self.capture_limb_sample(limb)
+                if frame is not None:
+                    self.detect_limb_colour(frame, limb)
+                if index < len(limbs) - 1:
+                    time.sleep(capture_spacing)
 
-    limbs = tuple(CV_LIMB_REGIONS)
-    now = time.monotonic()
-    if limbs and now - _last_limb_sample_time >= LIMB_SAMPLE_INTERVAL:
-        _last_limb_sample_time = now
-        # Spread region grabs across the 0.5-second sample interval.
-        capture_spacing = LIMB_SAMPLE_INTERVAL / len(limbs)
-        for index, limb in enumerate(limbs):
-            frame = _capture_limb_sample(limb)
-            if frame is not None:
-                detect_limb_colour(frame, limb)
-            if index < len(limbs) - 1:
-                time.sleep(capture_spacing)
+        colors = {}
+        for limb in limbs:
+            state = self._limb_states.get(limb)
+            if state is None or state["unknown_samples"] > UNKNOWN_HOLD_SAMPLES:
+                colors[limb] = None
+            else:
+                colors[limb] = DETECTED_COLOUR_RGB.get(state["last"])
+        return colors
 
-    colors = {}
-    for limb in limbs:
-        state = _limb_detection_states.get(limb)
-        if state is None or state["unknown_samples"] > UNKNOWN_HOLD_SAMPLES:
-            colors[limb] = None
-        else:
-            colors[limb] = DETECTED_COLOUR_RGB.get(state["last"])
-    return colors
+    def get_limb_detection_statuses(self):
+        statuses = {}
+        for limb in CV_LIMB_REGIONS:
+            state = self._limb_states.get(limb)
+            if state is None:
+                statuses[limb] = ("Waiting", "Unknown")
+                continue
 
+            pending_colour = state["pending"]
+            if pending_colour is not None and pending_colour != state["last"]:
+                statuses[limb] = (
+                    f"Checking {pending_colour.title()}",
+                    "Checking",
+                )
+            elif (
+                state["last"] is not None
+                and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
+            ):
+                statuses[limb] = (state["last"].title(), state["last"].title())
+            else:
+                statuses[limb] = ("Unknown", "Unknown")
 
-def reset_limb_detection():
-    global _last_limb_sample_time
-    _limb_detection_states.clear()
-    _last_limb_sample_time = 0.0
-
-
-def get_limb_detection_statuses():
-    statuses = {}
-    for limb in CV_LIMB_REGIONS:
-        state = _limb_detection_states.get(limb)
-        if state is None:
-            statuses[limb] = ("Waiting", "Unknown")
-            continue
-
-        pending_colour = state["pending"]
-        if pending_colour is not None and pending_colour != state["last"]:
-            statuses[limb] = (
-                f"Checking {pending_colour.title()}",
-                "Checking",
-            )
-        elif (
-            state["last"] is not None
-            and state["unknown_samples"] <= UNKNOWN_HOLD_SAMPLES
-        ):
-            statuses[limb] = (state["last"].title(), state["last"].title())
-        else:
-            statuses[limb] = ("Unknown", "Unknown")
-
-    return statuses
-
-
-def get_damage_level_for_color(color):
-    if color is None:
-        return 0.0
-    levels = {
-        DETECTED_COLOUR_RGB["green"]: green_limb,
-        DETECTED_COLOUR_RGB["yellow"]: yellow_limb,
-        DETECTED_COLOUR_RGB["red"]: red_limb,
-        DETECTED_COLOUR_RGB["black"]: black_limb,
-    }
-    return levels.get(tuple(color), 0.0)
-
-
-# Limb names in display order, for the UI.
-LIMB_KEYS = tuple(CV_LIMB_REGIONS)
-
-
-def get_vibration_for_limb(limb_name, color):
-    """Return the vibration level for a CV-classified limb colour.
-
-    limb_name: one of LIMB_KEYS
-    color: canonical RGB tuple, or None when unknown
-    """
-    if limb_name.lower() not in CV_LIMB_REGIONS:
-        raise ValueError(f"Unknown limb: {limb_name}")
-    return get_damage_level_for_color(color)
-
-
-def calculate_dynamic_buzz_pattern(limb_levels_dict):
-    """
-    Generate a dynamic buzz pattern based on multiple limbs' damage levels.
-    
-    limb_levels_dict: dict of {limb_name: vibration_level} where vibration_level is 0.0-1.0
-                     green = 0.0 (no damage, ignored in pattern)
-    
-    Returns: list of (intensity, duration_ms) tuples representing pulse pattern
-    
-    Pattern logic:
-    - Green-only damage produces empty pattern (no buzzing)
-    - Single non-green damage: simple pulse
-    - Multiple damage: intensity and frequency based on severity and count
-    """
-    # Filter out green (0.0) damage - we don't create patterns for it
-    non_green_levels = {k: v for k, v in limb_levels_dict.items() if v > 0.0}
-    
-    if not non_green_levels:
-        # No damage, return empty pattern
-        return []
-    
-    # Calculate stats from non-green damages
-    num_damages = len(non_green_levels)
-    max_level = max(non_green_levels.values())
-    avg_level = sum(non_green_levels.values()) / num_damages
-    
-    # Base pulse cycle times (in milliseconds)
-    base_on_time = 150
-    base_off_time = 100
-    
-    # Adjust pulse frequency based on damage count and severity
-    # More damage = faster pulsing; higher severity = longer on-time
-    on_time = base_on_time + int(max_level * 100)  # Critical damage has longer pulses
-    off_time = max(50, base_off_time - int(num_damages * 15))  # More damage = shorter gaps
-    
-    # Number of pulses based on severity
-    num_pulses = 2 + num_damages  # At least 2 pulses, more for multiple damages
-    
-    # Build pattern: alternate on and off
-    pattern = []
-    for i in range(num_pulses):
-        pattern.append((max_level, on_time))  # Pulse on at max damage level
-        if i < num_pulses - 1:  # Don't add final off-time
-            pattern.append((0.0, off_time))  # Pulse off
-    
-    return pattern
+        return statuses
