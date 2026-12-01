@@ -53,8 +53,8 @@ In the game's settings, set **Health Condition** to:
 
 ## Getting started
 
-1. **Get TarkBuzz.** Use `TarkBuzz.exe` (no install needed), or [run it from source](#run-from-source).
-   You can make the exe yourself with [one command](#build-tarkbuzzexe).
+1. **Download [TarkBuzz.exe](https://github.com/BaxDoggie/TarkBuzz/releases/latest)** from the latest release. It's a single file with nothing to install.
+   Windows may warn about an unrecognised app because the exe isn't code-signed: click **More info**, then **Run anyway**.
 2. **Start Intiface Central** and click its **Start Server** button.
 3. **Open TarkBuzz** and choose the screen the game runs on under **Game monitor**.
 4. **Click Connect.** TarkBuzz connects to Intiface (`ws://localhost:12345` by default), lists your devices and starts detection. No device listed? Click **Scan for Devices**.
