@@ -1,6 +1,20 @@
-# TarkBuzz
+<h1 align="center">TarkBuzz</h1>
 
-**Feel your damage in Escape from Tarkov.** TarkBuzz watches the health figure on your screen and drives Buttplug-compatible devices through [Intiface Central](https://intiface.com/central/): the more hurt you are, the harder it buzzes.
+<p align="center">
+  <b>Feel your damage in Escape from Tarkov.</b><br>
+  TarkBuzz watches the health figure on your screen and drives Buttplug-compatible devices through
+  <a href="https://intiface.com/central/">Intiface Central</a>: the more hurt you are, the harder it buzzes.
+</p>
+
+<p align="center">
+  <a href="https://github.com/BaxDoggie/TarkBuzz/releases/latest"><img alt="Download the latest release" src="https://img.shields.io/github/v/release/BaxDoggie/TarkBuzz?label=Download&style=for-the-badge&color=4f8cff"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-2b303b?style=for-the-badge">
+  <img alt="18+ only" src="https://img.shields.io/badge/18%2B-only-ff6b6b?style=for-the-badge">
+</p>
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="The TarkBuzz window, connected to a device with detection running" width="620">
+</p>
 
 > [!WARNING]
 > **18+ only.** This project is intended for adult toys and is NSFW.
@@ -14,6 +28,7 @@ TarkBuzz is a work in progress. Bug reports and feedback are welcome in [Issues]
 
 ## Contents
 
+- [Quick start](#quick-start)
 - [Features](#features)
 - [What you need](#what-you-need)
 - [Set up the game](#set-up-the-game)
@@ -22,8 +37,19 @@ TarkBuzz is a work in progress. Bug reports and feedback are welcome in [Issues]
 - [How it reads the screen](#how-it-reads-the-screen)
 - [Other screen sizes](#other-screen-sizes)
 - [Troubleshooting](#troubleshooting)
+- [Updating and uninstalling](#updating-and-uninstalling)
 - [Settings and log files](#settings-and-log-files)
 - [For developers](#for-developers)
+
+## Quick start
+
+1. Download **[TarkBuzz.exe](https://github.com/BaxDoggie/TarkBuzz/releases/latest)**.
+2. In Tarkov, set **Health Condition** to **Always Shown** and **Polychrome**.
+3. Start **Intiface Central**, pair your device and click **Start Server**.
+4. Open TarkBuzz, pick your **Game monitor** and click **Connect**.
+5. Load into a raid. It starts buzzing when you get hurt.
+
+The full walkthrough is in [Getting started](#getting-started).
 
 ## Features
 
@@ -33,6 +59,7 @@ TarkBuzz is a work in progress. Bug reports and feedback are welcome in [Issues]
 - **Pause While In Inventory.** Optional break from vibration while your inventory is open.
 - **Raid outcome buzz.** Up to 60 seconds at maximum when you survive, die or run through. You pick which ones.
 - **Reliable in any light.** Works over dark rooms, bright sky and the death screen without false readings, and holds your last colours while the health figure is hidden.
+- **Works on any screen size.** Scales to your resolution and Windows display scaling, with calibration if you need it.
 - **Reconnects on its own** if Intiface closes or the connection drops.
 - **Remembers everything.** Every setting is saved automatically.
 
@@ -53,7 +80,7 @@ In the game's settings, set **Health Condition** to:
 
 ## Getting started
 
-1. **Download [TarkBuzz.exe](https://github.com/BaxDoggie/TarkBuzz/releases/latest)** from the latest release. It's a single file with nothing to install.
+1. **Download [TarkBuzz.exe](https://github.com/BaxDoggie/TarkBuzz/releases/latest)** from the latest release. It's a single file with nothing to install. Put it anywhere you like, such as your desktop.
    Windows may warn about an unrecognised app because the exe isn't code-signed: click **More info**, then **Run anyway**.
 2. **Start Intiface Central** and click its **Start Server** button.
 3. **Open TarkBuzz** and choose the screen the game runs on under **Game monitor**.
@@ -66,18 +93,47 @@ In the game's settings, set **Health Condition** to:
 
 ## The TarkBuzz window
 
+Hover over any button or option in TarkBuzz for a short explanation.
+
+### Status pills
+
+The two pills at the top right show, at a glance:
+
+| Pill | Dot |
+| --- | --- |
+| **Connection** | Green when connected (with the device count), amber while connecting or reconnecting, red if the connection was lost, grey when not connected. |
+| **Detection** | Green while TarkBuzz is reading the screen, grey when it is off. |
+
 ### Connection
 
 | Control | What it does |
 | --- | --- |
 | **Server URL** | Where Intiface Central is listening. The default matches Intiface's default. Press Enter to connect. |
-| **Connect / Disconnect** | Connects to Intiface and starts detection. Disconnect stops all vibration and detection. |
+| **Connect** | Connects to Intiface and starts detection. |
+| **Disconnect** | Stops all vibration and detection, then disconnects. |
 | **Scan for Devices** | Asks Intiface to look for devices for 10 seconds. |
-| **Game monitor** | The screen the game is on. |
+| **Game monitor** | The screen the game is on. Changing it while detection runs restarts detection on the new screen. |
+| **Devices** | The devices Intiface has connected. Every listed device vibrates. |
+
+### Limbs
+
+Each limb has a **Track** checkbox and a **Detected** badge.
+
+- **Track:** untick a limb to ignore it for vibration. It is still shown under Detected.
+- **Detected:** what TarkBuzz currently sees for that limb:
+
+| Detected shows | Meaning |
+| --- | --- |
+| Not running / Stopped | Detection is off. |
+| Checking | Detection has started and is reading the limb. |
+| Green, Yellow, Red, Black | The limb's current colour. |
+| Checking Red (etc.) | A new colour was seen; it is confirmed on the next reading. |
+| Hidden / Green (hidden) | The health figure isn't on screen (inventory, menu, loading, death screen). The last colour is kept. |
+| Unknown | The limb couldn't be read for a few seconds while the figure was on screen. |
 
 ### Vibration levels
 
-One slider per colour, from 0 (off) to 1 (maximum). The defaults are:
+One slider per colour, from 0 (off) to 1 (maximum). Vibration follows the worst limb you track. The defaults are:
 
 | Limb colour | Meaning | Default |
 | --- | --- | --- |
@@ -88,39 +144,34 @@ One slider per colour, from 0 (off) to 1 (maximum). The defaults are:
 
 **Reset to defaults** puts them back.
 
-### Limbs
-
-Each limb has a **Track** checkbox and a **Detected** column.
-
-- **Track:** untick a limb to ignore it for vibration.
-- **Detected:** what TarkBuzz currently sees for that limb:
-
-| Detected shows | Meaning |
-| --- | --- |
-| Not running / Stopped | Detection is off. |
-| Checking | Detection has started and is reading the limb. |
-| Green, Yellow, Red, Black | The limb's current colour. |
-| Checking Red (etc.) | A new colour was seen; it is confirmed on the next reading. |
-| Hidden / Green (hidden) | The health figure isn't on screen (inventory, menu, loading, death screen). The last colour is kept. |
-
 ### Options
 
-| Option | What it does |
+| Option | What it does | Default |
+| --- | --- | --- |
+| **Dynamic Buzzing** | Pulses instead of a steady buzz. Pulses run at your worst damaged limb's level and get faster with more damaged limbs. Healthy (green) limbs never pulse. | Off |
+| **Pause While In Inventory** | Stops vibration while your inventory is open. | On |
+| **Raid outcome buzz** | Up to 60 seconds at maximum when a raid ends as **Death / KIA**, **Survived** or **Run Through**. Tick the ones you want. It stops early as soon as you are back in a raid. | Survived only |
+
+### Raid and Inventory
+
+The panel above the buttons shows what detection is doing right now:
+
+| Line | Examples |
 | --- | --- |
-| **Dynamic Buzzing** | Pulses instead of a steady buzz. Pulses run at your worst limb's level and get faster with more damaged limbs. |
-| **Pause While In Inventory** | Stops vibration while your inventory is open. |
-| **Raid outcome buzz** | Up to 60 seconds at maximum when a raid ends as **Death / KIA**, **Survived** or **Run Through**. Tick the ones you want; only Survived is on at first. It stops early as soon as you are back in a raid. |
+| **Raid** | *Detection not running*, *Waiting for raid start* (TarkBuzz hasn't seen all limbs green yet), *In raid; monitoring*, *Survived (maximum vibration for up to 60 seconds)*. |
+| **Inventory** | *Checking*, *In inventory*, *Not in inventory*. |
 
 ### Buttons
 
 | Button | What it does |
 | --- | --- |
-| **Start / Stop Detection** | Starts or stops reading the screen. Stop also stops all vibration but stays connected. |
-| **Test Vibration (3 s)** | Plays what your tracked limbs would give right now, for 3 seconds. Needs a device and detection running. |
-| **Show Detection Areas** | Draws exactly where TarkBuzz reads: the outline of each limb, the inventory tabs and the raid outcome badge. |
-| **Calibrate...** | Moves or resizes those areas if they don't line up (see below). |
+| **Start / Stop Detection** | Starts or stops reading the screen. Works without a device. Stop also stops all vibration but stays connected. |
+| **Test Vibration (3 s)** | Plays what your tracked limbs would give right now, for 3 seconds (one pulse pattern with Dynamic Buzzing on). Needs a device and detection running. |
+| **Show / Hide Detection Areas** | Draws exactly where TarkBuzz reads, on top of the game: the outline of each limb, the inventory tabs and the raid outcome badge. Clicks pass through to the game. |
+| **Calibrate...** | Moves or resizes those areas if they don't line up (see [Other screen sizes](#other-screen-sizes)). |
+| **Quit** | Stops all vibration, disconnects and closes TarkBuzz. Closing the window does the same. |
 
-The pills at the top right show the connection and whether detection is running. The **Raid** and **Inventory** lines above the buttons show what detection currently sees, and the bar at the bottom shows the latest message and any problems. Hover over any button or option for a short explanation.
+The bar at the bottom shows the latest message, with problems in red.
 
 ## How it reads the screen
 
@@ -128,6 +179,7 @@ The health figure in the top-left corner is a glowing outline whose colour shows
 
 - **Colour** comes from the outline's hue, which follows limb health whatever is behind it. Lightly damaged limbs show green until they are clearly yellow, so a limb sitting between two colours doesn't flicker.
 - **Black (destroyed)** means the limb's outline is much darker than the rest of the figure, so a dark scene doesn't count as black.
+- **Changes are confirmed** over two readings (about a second), so one odd frame never sets off a buzz.
 - **Hidden figure.** When the figure isn't on screen (inventory, menus, loading, death screen, or the game minimised), TarkBuzz keeps the last colours instead of guessing. Use **Stop Detection** if you alt-tab away and want it quiet.
 - **Inventory** is recognised from the tab bar at the top of the screen, and only while the health figure is hidden.
 - **Raid outcome** is recognised from the badge on the raid results screen.
@@ -137,11 +189,18 @@ The health figure in the top-left corner is a glowing outline whose colour shows
 Detection was tuned on a 3440x1440 screen and is scaled automatically for others; Windows display scaling (125%, 150% and so on) is handled too. If the outlines from **Show Detection Areas** don't sit on the HUD:
 
 1. Make sure the right screen is chosen under **Game monitor**.
-2. Click **Calibrate...** and move or resize each group (health figure, inventory tabs, raid outcome badge) until it lines up.
+2. Click **Calibrate...**. The detection areas are drawn over the game while the window is open.
+3. For each group (health figure, inventory tabs, raid outcome badge), change **Move X**, **Move Y** (in pixels) and **Size** (50% to 200%) until the outlines line up. The drawing updates as you type.
 
-Calibration is saved per resolution. **Reset** in the calibration window returns to the tuned areas.
+Calibration is saved for each resolution separately. **Reset** returns a group to the tuned default (0, 0, 100%).
 
 ## Troubleshooting
+
+<details>
+<summary><b>Windows won't let me open TarkBuzz.exe</b></summary>
+
+The exe isn't code-signed, so SmartScreen warns about it. Click **More info**, then **Run anyway**. If your antivirus removes it, restore it from quarantine or [run from source](#run-from-source).
+</details>
 
 <details>
 <summary><b>Could not connect</b></summary>
@@ -159,9 +218,10 @@ Pair it in Intiface Central first, then click **Scan for Devices** in TarkBuzz.
 <summary><b>Nothing vibrates in raid</b></summary>
 
 - Check the **Detected** column. If it says **Not running**, click **Start Detection** (or **Connect**).
-- Vibration starts after TarkBuzz has seen all limbs green once. If you start TarkBuzz while already hurt, heal up or start a new raid.
+- Check the **Raid** line. If it says *Waiting for raid start*, TarkBuzz hasn't seen all limbs green yet: heal up or start a new raid.
 - Green is 0 by default, so a healthy character doesn't vibrate. Use **Test Vibration** to check your device.
 - Check the limbs you care about are ticked under **Track**.
+- With **Pause While In Inventory** on, vibration stops while the inventory is open.
 </details>
 
 <details>
@@ -181,8 +241,13 @@ When the figure isn't visible TarkBuzz holds your last damage level. Click **Sto
 <details>
 <summary><b>The connection dropped</b></summary>
 
-TarkBuzz says so in the status bar and reconnects every 5 seconds until it succeeds or you click **Disconnect**.
+The connection pill turns red, the status bar says so, and TarkBuzz reconnects every 5 seconds until it succeeds or you click **Disconnect**.
 </details>
+
+## Updating and uninstalling
+
+- **Update:** download the new **TarkBuzz.exe** from the [latest release](https://github.com/BaxDoggie/TarkBuzz/releases/latest) and replace the old one. Your settings are kept.
+- **Uninstall:** delete **TarkBuzz.exe**. To remove your settings and log too, delete the `%APPDATA%\TarkBuzz` folder.
 
 ## Settings and log files
 
@@ -190,6 +255,8 @@ TarkBuzz says so in the status bar and reconnects every 5 seconds until it succe
 | --- | --- |
 | Settings (saved automatically) | `%APPDATA%\TarkBuzz\settings.json` |
 | Log | `%APPDATA%\TarkBuzz\tarkbuzz.log` |
+
+Paste `%APPDATA%\TarkBuzz` into File Explorer's address bar to open the folder. When reporting a bug, attaching the log helps.
 
 Slider levels from older versions (`%USERPROFILE%\.buzz_levels.db`) are carried over the first time. To also log the detected colours, set the environment variable `TARKBUZZ_DEBUG=1` before starting TarkBuzz.
 
@@ -249,3 +316,4 @@ python tools/replay_samples.py samples\<folder> --raw --sheet sheet.png
 | `assets/health_outline_mask.png` | Where each limb's outline sits in the health figure. |
 | `tools/` | The recorder and replay tools. |
 | `tests/` | Unit tests and recorded fixtures. |
+| `docs/` | Images for this README. |
