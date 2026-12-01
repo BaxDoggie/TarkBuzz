@@ -70,12 +70,12 @@ In the game's settings, set **Health Condition** to:
 
 | Control | What it does |
 | --- | --- |
-| **Intiface server URL** | Where Intiface Central is listening. The default matches Intiface's default. |
+| **Server URL** | Where Intiface Central is listening. The default matches Intiface's default. Press Enter to connect. |
 | **Connect / Disconnect** | Connects to Intiface and starts detection. Disconnect stops all vibration and detection. |
 | **Scan for Devices** | Asks Intiface to look for devices for 10 seconds. |
 | **Game monitor** | The screen the game is on. |
 
-### Color Vibration Levels
+### Vibration levels
 
 One slider per colour, from 0 (off) to 1 (maximum). The defaults are:
 
@@ -86,9 +86,9 @@ One slider per colour, from 0 (off) to 1 (maximum). The defaults are:
 | Red | Badly damaged | 0.75 |
 | Black | Destroyed | 1.00 |
 
-**Reset Levels to Default** puts them back.
+**Reset to defaults** puts them back.
 
-### Limb Toggle
+### Limbs
 
 Each limb has a **Track** checkbox and a **Detected** column.
 
@@ -109,7 +109,7 @@ Each limb has a **Track** checkbox and a **Detected** column.
 | --- | --- |
 | **Dynamic Buzzing** | Pulses instead of a steady buzz. Pulses run at your worst limb's level and get faster with more damaged limbs. |
 | **Pause While In Inventory** | Stops vibration while your inventory is open. |
-| **Raid Outcome Vibration** | Up to 60 seconds at maximum when a raid ends as **Death / Killed in Action**, **Survived** or **Run Through**. Tick the ones you want; only Survived is on at first. It stops early as soon as you are back in a raid. |
+| **Raid outcome buzz** | Up to 60 seconds at maximum when a raid ends as **Death / KIA**, **Survived** or **Run Through**. Tick the ones you want; only Survived is on at first. It stops early as soon as you are back in a raid. |
 
 ### Buttons
 
@@ -120,7 +120,7 @@ Each limb has a **Track** checkbox and a **Detected** column.
 | **Show Detection Areas** | Draws exactly where TarkBuzz reads: the outline of each limb, the inventory tabs and the raid outcome badge. |
 | **Calibrate...** | Moves or resizes those areas if they don't line up (see below). |
 
-The bar at the bottom shows the connection, devices and any problems.
+The pills at the top right show the connection and whether detection is running. The **Raid** and **Inventory** lines above the buttons show what detection currently sees, and the bar at the bottom shows the latest message and any problems. Hover over any button or option for a short explanation.
 
 ## How it reads the screen
 
@@ -146,7 +146,7 @@ Calibration is saved per resolution. **Reset** in the calibration window returns
 <details>
 <summary><b>Could not connect</b></summary>
 
-Make sure Intiface Central's server is started and that the port in **Intiface server URL** matches the one in Intiface (12345 by default).
+Make sure Intiface Central's server is started and that the port in **Server URL** matches the one in Intiface (12345 by default).
 </details>
 
 <details>
