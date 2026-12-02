@@ -136,8 +136,12 @@ def main():
         )
 
     if args.sheet:
+        with_health = [row for row in rows if "health" in row[0]]
+        if not with_health:
+            print("No health figure crops to put on a contact sheet.")
+            return
         tiles = []
-        for sample, colours, _, _ in rows[:: max(1, len(rows) // 48)]:
+        for sample, colours, _, _ in with_health[:: max(1, len(with_health) // 48)]:
             image = sample["health"][0].copy()
             label = "".join(SHORT[colours[l]] for l in limbs)
             cv2.putText(image, f"{sample['seconds']:.0f}s {label}", (2, 12),

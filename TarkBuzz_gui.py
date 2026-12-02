@@ -263,7 +263,8 @@ class TarkBuzzGUI:
 
         # Detection / raid state (touched on the asyncio thread).
         self.monitoring = False
-        self._detection_starting = False
+        # Start and stop run one at a time, in the order they were asked for.
+        self._detection_lock = asyncio.Lock()
         self.monitor_generation = 0
         self.monitor_task = None
         self.raid_started = False
@@ -275,10 +276,15 @@ class TarkBuzzGUI:
         # Set on the Tk thread before the work is handed to the asyncio thread.
         self.connecting = False
         self.disconnecting = False
+        # Whether detection is on or has been asked to start, as the Tk
+        # thread sees it; self.monitoring only changes once the asyncio
+        # thread gets to it, so the button must not decide from that.
+        self.detection_on = False
 
         self.detection_overlay = None
         self.overlay_canvas = None
         self.calibration_window = None
+        self.calibration_size = None
 
         # Tkinter is not thread-safe: the asyncio thread queues UI work here
         # and the Tk main thread runs it (see call_in_ui / _drain_ui_queue).
@@ -658,7 +664,7 @@ class TarkBuzzGUI:
 
     def _build_actions(self):
         actions = ttk.Frame(self.root, padding=(16, 12, 16, 14))
-        actions.grid(row=5, column=0, sticky="ew")
+        actions.grid(row=4, column=0, sticky="ew")
         actions.grid_columnconfigure(2, weight=1)
         self.detection_button = ttk.Button(
             actions,
@@ -703,7 +709,7 @@ class TarkBuzzGUI:
 
     def _build_status_bar(self):
         bar = ttk.Frame(self.root, padding=(16, 6), style="StatusBar.TFrame")
-        bar.grid(row=6, column=0, sticky="ew")
+        bar.grid(row=5, column=0, sticky="ew")
         self.status_var = tk.StringVar(value="Ready. Connect to Intiface or start detection.")
         self.status_label = ttk.Label(
             bar, textvariable=self.status_var, style="StatusBar.TLabel"
@@ -804,6 +810,14 @@ class TarkBuzzGUI:
             self.detection_executor, fn, *args
         )
 
+    def detect_now(self, fn, *args):
+        """Run fn(*args) on the detection thread and wait for it (Tk thread).
+
+        The Detector and its screen capture are only used from that thread,
+        so the overlay and calibration window read them through here.
+        """
+        return self.detection_executor.submit(fn, *args).result(timeout=5)
+
     # ------------------------------------------------------------------
     # Settings
     # ------------------------------------------------------------------
@@ -886,6 +900,8 @@ class TarkBuzzGUI:
             await self._start_detection()
         self.set_status(f"Watching {monitor.label}.")
         self.call_in_ui(self._redraw_overlay)
+        # Calibration is per resolution, and the new monitor's may differ.
+        self.call_in_ui(self._reopen_calibration)
 
     # ------------------------------------------------------------------
     # Detection areas overlay and calibration
@@ -925,13 +941,30 @@ class TarkBuzzGUI:
         self.overlay_canvas = None
         self.detection_overlay_button.configure(text="Show Detection Areas")
 
+    def _overlay_shapes(self):
+        """Everything the overlay draws (runs on the detection thread)."""
+        detector = self.detector
+        width, height = detector.screen_size()
+        inset = detector.inventory_inset(width, height)
+        return {
+            "size": (width, height),
+            "origin": detector.capture.origin(),
+            "health": detector.health_region(width, height),
+            "limbs": detector.limb_outlines(width, height),
+            "tabs": {
+                tab: tarkbuzz.inset_region(region, inset)
+                for tab, region in detector.inventory_tab_regions(width, height).items()
+            },
+            "raid": detector.raid_outcome_region(width, height),
+        }
+
     def _redraw_overlay(self):
         """Draw the regions detection actually samples (Tk thread)."""
         if self.detection_overlay is None:
             return
-        detector = self.detector
-        width, height = detector.screen_size()
-        left, top = detector.capture.origin()
+        shapes = self.detect_now(self._overlay_shapes)
+        width, height = shapes["size"]
+        left, top = shapes["origin"]
         self.detection_overlay.geometry(f"{width}x{height}{left:+d}{top:+d}")
         canvas = self.overlay_canvas
         canvas.configure(width=width, height=height)
@@ -939,9 +972,9 @@ class TarkBuzzGUI:
 
         # The edges of the limb outlines detection reads, inside the box
         # that is captured for the health figure.
-        health_region = detector.health_region(width, height)
+        health_region = shapes["health"]
         canvas.create_rectangle(*health_region, outline="#ffffff", width=1)
-        for limb, polygons in detector.limb_outlines(width, height).items():
+        for limb, polygons in shapes["limbs"].items():
             color = LIMB_OVERLAY_COLOURS[limb]
             for points in polygons:
                 canvas.create_polygon(
@@ -954,9 +987,7 @@ class TarkBuzzGUI:
             font=("TkDefaultFont", 11, "bold"),
         )
 
-        inset = detector.inventory_inset(width, height)
-        for tab, region in detector.inventory_tab_regions(width, height).items():
-            tab_region = tarkbuzz.inset_region(region, inset)
+        for tab, tab_region in shapes["tabs"].items():
             canvas.create_rectangle(*tab_region, outline="#ff55d8", width=2)
             canvas.create_text(
                 tab_region[0] + 4, tab_region[1] + 4,
@@ -964,7 +995,7 @@ class TarkBuzzGUI:
                 font=("TkDefaultFont", 10, "bold"),
             )
 
-        raid_region = detector.raid_outcome_region(width, height)
+        raid_region = shapes["raid"]
         canvas.create_rectangle(*raid_region, outline="#ffffff", width=3)
         canvas.create_text(
             raid_region[0] + 4, raid_region[1] + 4,
@@ -977,8 +1008,9 @@ class TarkBuzzGUI:
             self.calibration_window.lift()
             return
         self._show_overlay()
-        width, height = self.detector.screen_size()
+        width, height = self.detect_now(self.detector.screen_size)
         key = tarkbuzz.resolution_key(width, height)
+        self.calibration_size = (width, height)
 
         window = tk.Toplevel(self.root)
         window.title("Calibrate Detection Areas")
@@ -1039,9 +1071,36 @@ class TarkBuzzGUI:
                 command=lambda g=group: self._reset_calibration(g),
             ).grid(row=row, column=4, padx=(8, 0), pady=4)
 
+        self.calibration_warning_var = tk.StringVar()
+        ttk.Label(
+            outer,
+            textvariable=self.calibration_warning_var,
+            style="CalibrationWarning.TLabel",
+            wraplength=520,
+            justify=tk.LEFT,
+        ).grid(row=3, column=0, sticky="w", pady=(10, 0))
+        self._update_calibration_warning()
+
         ttk.Button(
             outer, text="Close", style="Accent.TButton", command=self._close_calibration,
-        ).grid(row=3, column=0, sticky="e", pady=(14, 0))
+        ).grid(row=4, column=0, sticky="e", pady=(14, 0))
+
+    def _update_calibration_warning(self):
+        """Warn about groups moved (partly) off the screen: detection can't
+        read them there."""
+        if self.calibration_window is None:
+            return
+        off_screen = self.detect_now(
+            self.detector.groups_off_screen, *self.calibration_size
+        )
+        if off_screen:
+            names = ", ".join(tarkbuzz.CALIBRATION_GROUPS[g] for g in off_screen)
+            self.calibration_warning_var.set(
+                f"Off the screen: {names}. TarkBuzz can't read an area that is "
+                "even partly off the screen; move it back."
+            )
+        else:
+            self.calibration_warning_var.set("")
 
     def _on_calibration_change(self, group, key):
         dx_var, dy_var, scale_var = self.calibration_vars[group]
@@ -1051,8 +1110,8 @@ class TarkBuzzGUI:
                 "dy": int(float(dy_var.get())),
                 "scale": float(scale_var.get()) / 100,
             })
-        except ValueError:
-            return  # half-typed number; wait for a valid one
+        except (ValueError, OverflowError):
+            return  # half-typed or impossible number; wait for a valid one
         groups = self.settings["calibration"].setdefault(key, {})
         if calibration.is_identity:
             groups.pop(group, None)
@@ -1065,6 +1124,7 @@ class TarkBuzzGUI:
         )
         self._settings_changed()
         self._redraw_overlay()
+        self._update_calibration_warning()
 
     def _reset_calibration(self, group):
         dx_var, dy_var, scale_var = self.calibration_vars[group]
@@ -1076,6 +1136,12 @@ class TarkBuzzGUI:
         if self.calibration_window is not None:
             self.calibration_window.destroy()
         self.calibration_window = None
+
+    def _reopen_calibration(self):
+        """Rebuild an open calibration window for the current screen."""
+        if self.calibration_window is not None:
+            self._close_calibration()
+            self.open_calibration()
 
     # ------------------------------------------------------------------
     # Theme
@@ -1105,6 +1171,7 @@ class TarkBuzzGUI:
         style.configure("Title.TLabel", font=FONTS["title"])
         style.configure("Subtitle.TLabel", foreground=palette["muted"])
         style.configure("WindowTitle.TLabel", font=FONTS["card_title"])
+        style.configure("CalibrationWarning.TLabel", foreground=palette["error"])
 
         # Cards: bordered panels holding each group of controls.
         style.configure(
@@ -1629,10 +1696,12 @@ class TarkBuzzGUI:
     # ------------------------------------------------------------------
 
     def toggle_detection(self):
-        if self.monitoring:
+        if self.detection_on:
+            self.detection_on = False
             self.run_async(self._stop_detection())
             self._apply_status("Detection stopped.")
         else:
+            self.detection_on = True
             self.run_async(self._start_detection())
             if self.client is None:
                 self._apply_status(
@@ -1643,10 +1712,9 @@ class TarkBuzzGUI:
                 self._apply_status("Detection running.")
 
     async def _start_detection(self):
-        if self.monitoring or self._detection_starting:
-            return
-        self._detection_starting = True
-        try:
+        async with self._detection_lock:
+            if self.monitoring:
+                return
             self.raid_started = False
             self.raid_end_outcome = None
             self.raid_vibration_until = None
@@ -1658,17 +1726,17 @@ class TarkBuzzGUI:
             self.monitor_task = asyncio.create_task(
                 self.monitor_loop(self.monitor_generation)
             )
-        finally:
-            self._detection_starting = False
-        self.call_in_ui(self._show_detection_running)
+            self.call_in_ui(self._show_detection_running)
 
     async def _stop_detection(self):
-        self.monitoring = False
-        self.monitor_generation += 1
-        await self.stop_all_devices()
-        self.call_in_ui(self._show_detection_stopped)
+        async with self._detection_lock:
+            self.monitoring = False
+            self.monitor_generation += 1
+            await self.stop_all_devices()
+            self.call_in_ui(self._show_detection_stopped)
 
     def _show_detection_running(self):
+        self.detection_on = True
         self.detection_button.configure(text="Stop Detection", style="Stop.TButton")
         self.detection_state_var.set("Detecting")
         self.detection_dot.configure(style="PillDot.ok.TLabel")
@@ -1676,6 +1744,7 @@ class TarkBuzzGUI:
         self.inventory_status_var.set("Inventory: Checking")
 
     def _show_detection_stopped(self):
+        self.detection_on = False
         self.detection_button.configure(text="Start Detection", style="Accent.TButton")
         self.detection_state_var.set("Detection off")
         self.detection_dot.configure(style="PillDot.off.TLabel")
@@ -1816,7 +1885,7 @@ class TarkBuzzGUI:
 
         The monitor loop holds off while the test runs, so the test level is
         not overwritten, and the devices stop on their own afterwards. The
-        test stops early if the client disconnects.
+        test stops early if detection stops or the client disconnects.
         """
         if not self.devices:
             self._apply_status("No devices connected. Connect a device first.", error=True)
@@ -1832,9 +1901,13 @@ class TarkBuzzGUI:
         self.testing_vibration = True
         self.test_button.state(["disabled"])
         client = self.client
-        active = lambda: self.client is client  # noqa: E731
 
         async def run_test():
+            generation = self.monitor_generation
+
+            def active():
+                return self.client is client and self._monitor_active(generation)
+
             try:
                 colors = await self.sample_limbs()
                 limb_levels = self.enabled_limb_levels(colors)
@@ -1852,9 +1925,15 @@ class TarkBuzzGUI:
                 else:
                     level = max(limb_levels.values(), default=0.0)
                     await self.set_all_devices(level, force=True, active=active)
-                    await asyncio.sleep(TEST_VIBRATION_SECONDS)
+                    end = time.monotonic() + TEST_VIBRATION_SECONDS
+                    while active() and time.monotonic() < end:
+                        await asyncio.sleep(0.05)
                     await self.set_all_devices(0.0, force=True, active=active)
                     message = f"Test: vibrated at {level:.2f} for {TEST_VIBRATION_SECONDS:g} seconds."
+                if not active():
+                    # Stopping detection or disconnecting already stopped
+                    # the devices.
+                    message = "Test vibration stopped early."
                 self.set_status(message)
             except Exception as e:
                 log.exception("Test vibration failed")

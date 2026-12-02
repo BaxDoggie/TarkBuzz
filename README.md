@@ -186,13 +186,13 @@ The health figure in the top-left corner is a glowing outline whose colour shows
 
 ## Other screen sizes
 
-Detection was tuned on a 3440x1440 screen and is scaled automatically for others; Windows display scaling (125%, 150% and so on) is handled too. If the outlines from **Show Detection Areas** don't sit on the HUD:
+Detection was tuned on a 3440x1440 screen and is scaled automatically for others, the way the game scales its own interface: the areas keep their shape, the health figure stays in the top-left corner and the inventory tabs and raid badge stay centred. Windows display scaling (125%, 150% and so on) is handled too. Not every screen size has been checked in game yet, so if the outlines from **Show Detection Areas** don't sit on the HUD:
 
 1. Make sure the right screen is chosen under **Game monitor**.
 2. Click **Calibrate...**. The detection areas are drawn over the game while the window is open.
 3. For each group (health figure, inventory tabs, raid outcome badge), change **Move X**, **Move Y** (in pixels) and **Size** (50% to 200%) until the outlines line up. The drawing updates as you type.
 
-Calibration is saved for each resolution separately. **Reset** returns a group to the tuned default (0, 0, 100%).
+Calibration is saved for each resolution separately. **Reset** returns a group to the tuned default (0, 0, 100%). If a group is moved even partly off the screen, the window says so: TarkBuzz can't read it there.
 
 ## Troubleshooting
 

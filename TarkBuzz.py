@@ -22,8 +22,13 @@ import numpy as np
 
 log = logging.getLogger("tarkbuzz")
 
-Reference_screen_width = 3440
-Reference_screen_height = 1440
+REFERENCE_SCREEN_WIDTH = 3440
+REFERENCE_SCREEN_HEIGHT = 1440
+# The game lays its menus out in a 16:9 area: on a wider screen that area
+# keeps its 16:9 size and is centred, and on a narrower screen it shrinks to
+# fit the width. At the 3440x1440 reference the area is 2560x1440. UI sizes
+# follow that area's scale and never stretch, so regions keep their shape.
+UI_REFERENCE_WIDTH = 2560
 DETECTION_INSET = 4
 RAID_OUTCOME_REGION = (1440, 845, 1775, 930)
 RAID_OUTCOME_CONFIRM_SAMPLES = 3
@@ -248,35 +253,60 @@ def get_primary_resolution():
     )
 
 
-def scale_region(region, actual_width, actual_height):
+def ui_scale(actual_width, actual_height):
+    """How much larger the game's UI is than at 3440x1440 (1.0 there).
+
+    The same in both directions, so the UI keeps its shape on any screen.
+    """
+    return min(
+        actual_width / UI_REFERENCE_WIDTH,
+        actual_height / REFERENCE_SCREEN_HEIGHT,
+    )
+
+
+# Where each group of regions is anchored on screen, as (x, y): "start" is
+# the left or top edge, "centre" the middle of the screen.
+HEALTH_ANCHOR = ("start", "start")  # HUD in the top-left corner
+INVENTORY_ANCHOR = ("centre", "start")  # tab bar along the top
+RAID_OUTCOME_ANCHOR = ("centre", "centre")  # badge on the results screen
+
+
+def scale_region(region, actual_width, actual_height, anchor=("start", "start")):
     """Scale a region tuned at 3440x1440 to the current screen.
 
-    Matches the detection test bench: width and height are scaled
-    separately.
+    Sizes scale by ui_scale() in both directions. A "start" anchor keeps
+    the distance from the left or top edge in proportion; a "centre"
+    anchor keeps the distance from the middle of the screen. Exactly the
+    tuned region at 3440x1440.
     """
+    scale = ui_scale(actual_width, actual_height)
+    anchor_x, anchor_y = anchor
+
+    def place(value, reference, actual, how):
+        if how == "centre":
+            return int(actual / 2 + (value - reference / 2) * scale)
+        return int(value * scale)
+
     left, top, right, bottom = region
-    scale_x = actual_width / Reference_screen_width
-    scale_y = actual_height / Reference_screen_height
     return (
-        int(left * scale_x),
-        int(top * scale_y),
-        int(right * scale_x),
-        int(bottom * scale_y),
+        place(left, REFERENCE_SCREEN_WIDTH, actual_width, anchor_x),
+        place(top, REFERENCE_SCREEN_HEIGHT, actual_height, anchor_y),
+        place(right, REFERENCE_SCREEN_WIDTH, actual_width, anchor_x),
+        place(bottom, REFERENCE_SCREEN_HEIGHT, actual_height, anchor_y),
     )
 
 
 def detection_inset(actual_width, actual_height):
-    """DETECTION_INSET scaled to the current screen.
-
-    The inset was tuned at 3440x1440 along with the regions, so it shrinks
-    with them; otherwise the thin arm and leg regions collapse to nothing
-    on smaller screens. Exactly DETECTION_INSET at the reference size.
+    """DETECTION_INSET scaled with the UI (the inventory tabs and raid badge
+    are shrunk by it before sampling). Exactly DETECTION_INSET at 3440x1440.
     """
-    scale = min(
-        actual_width / Reference_screen_width,
-        actual_height / Reference_screen_height,
-    )
-    return max(1, round(DETECTION_INSET * scale))
+    return max(1, round(DETECTION_INSET * ui_scale(actual_width, actual_height)))
+
+
+def region_on_screen(region, width, height):
+    """True when region lies wholly on a width x height screen."""
+    left, top, right, bottom = region
+    return 0 <= left < right <= width and 0 <= top < bottom <= height
 
 
 def inset_region(region, inset):
@@ -345,9 +375,8 @@ IDENTITY_CALIBRATION = GroupCalibration()
 def calibrate_regions(regions, calibration):
     """Apply a GroupCalibration to already-scaled regions.
 
-    Returns the regions unchanged (the same tuples) for the default
-    calibration, so detection is exactly as tuned unless the user
-    calibrates.
+    Returns the regions unchanged for the default calibration, so
+    detection is exactly as tuned unless the user calibrates.
     """
     if calibration.is_identity:
         return list(regions)
@@ -467,7 +496,10 @@ class ScreenCapture:
         straight after a first. So the whole screen is captured (about 4 ms
         at 3440x1440) and the latest frame kept: None then means the screen
         hasn't changed, and that frame is still exactly what is on screen.
-        Each region is cut from it as a copy, safe to modify.
+        Each region is cut from it as a copy, safe to modify. A region that
+        is not wholly on screen gives an empty image, which detection treats
+        as unreadable (numpy would otherwise wrap negative coordinates
+        around to the far edge).
         """
         frame = self.camera().grab()
         if frame is not None:
@@ -475,6 +507,9 @@ class ScreenCapture:
         if self._last_frame is None:
             return None
         left, top, right, bottom = (int(v) for v in region)
+        height, width = self._last_frame.shape[:2]
+        if not region_on_screen((left, top, right, bottom), width, height):
+            return self._last_frame[0:0, 0:0].copy()
         return self._last_frame[top:bottom, left:right].copy()
 
     def release(self):
@@ -820,7 +855,7 @@ class Detector:
     def health_region(self, width, height):
         """The health figure capture region on this screen."""
         (region,) = calibrate_regions(
-            [scale_region(HEALTH_FIGURE_REGION, width, height)],
+            [scale_region(HEALTH_FIGURE_REGION, width, height, HEALTH_ANCHOR)],
             self.calibration_for("health", width, height),
         )
         return region
@@ -859,7 +894,9 @@ class Detector:
         names = list(INVENTORY_TAB_REGIONS)
         scaled = calibrate_regions(
             [
-                scale_region(INVENTORY_TAB_REGIONS[name], width, height)
+                scale_region(
+                    INVENTORY_TAB_REGIONS[name], width, height, INVENTORY_ANCHOR
+                )
                 for name in names
             ],
             self.calibration_for("inventory", width, height),
@@ -872,10 +909,25 @@ class Detector:
     def raid_outcome_region(self, width, height):
         """The raid badge capture region, with the inset applied."""
         (region,) = calibrate_regions(
-            [scale_region(RAID_OUTCOME_REGION, width, height)],
+            [scale_region(RAID_OUTCOME_REGION, width, height, RAID_OUTCOME_ANCHOR)],
             self.calibration_for("raid", width, height),
         )
         return inset_region(region, self._group_inset("raid", width, height))
+
+    def groups_off_screen(self, width, height):
+        """CALIBRATION_GROUPS keys whose regions don't lie wholly on the
+        screen (detection can't read them; usually a calibration moved
+        them too far)."""
+        regions = {
+            "health": [self.health_region(width, height)],
+            "inventory": list(self.inventory_tab_regions(width, height).values()),
+            "raid": [self.raid_outcome_region(width, height)],
+        }
+        return [
+            group
+            for group, group_regions in regions.items()
+            if not all(region_on_screen(r, width, height) for r in group_regions)
+        ]
 
     # -- reset ----------------------------------------------------------------
 

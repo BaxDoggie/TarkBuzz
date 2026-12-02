@@ -225,6 +225,42 @@ class MonitorTests(GuiTestCase):
         self.assertFalse(self.app.testing_vibration)
 
 
+    def test_test_vibration_stops_when_detection_stops(self):
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                16: self.app.test_vibration,
+                18: self.app.toggle_detection,
+            },
+            ticks=24,
+        )
+        # monitor: 0 then 0.75; test: 0.75; Stop Detection: 0. The test's
+        # 3 seconds are cut short and it sends nothing more.
+        self.assertEqual(self.device.levels, [0.0, 0.75, 0.75, 0.0])
+        self.assertFalse(self.app.testing_vibration)
+        self.assertEqual(self.status(), "Test vibration stopped early.")
+
+    def test_dynamic_test_pattern_stops_when_detection_stops(self):
+        self.app.dynamic_buzz_enabled.set(True)
+        sent_at_stop = []
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                16: self.app.test_vibration,
+                18: self.app.toggle_detection,
+                20: lambda: sent_at_stop.append(len(self.device.levels)),
+            },
+            ticks=40,
+        )
+        # A pattern for seven red limbs runs about 2.4 s; nothing may be
+        # sent after the stop.
+        self.assertEqual(len(self.device.levels), sent_at_stop[0], self.device.levels)
+        self.assertEqual(self.device.levels[-1], 0.0)
+        self.assertFalse(self.app.testing_vibration)
+        self.assertEqual(self.status(), "Test vibration stopped early.")
+
 class DetectionWithoutDeviceTests(GuiTestCase):
     def test_limbs_say_not_running_before_start(self):
         # "Waiting" here looked as if detection were already running.
@@ -272,6 +308,28 @@ class DetectionWithoutDeviceTests(GuiTestCase):
         self.assertIsNotNone(self.app.client)
         self.assertEqual(self.app.detection_button.cget("text"), "Start Detection")
         self.assertEqual(self.app.limb_status_vars["head"].get(), "Stopped")
+
+    def test_quick_start_then_stop_ends_stopped(self):
+        def start_stop():
+            self.app.toggle_detection()
+            self.app.toggle_detection()
+
+        self.run_ui({0: start_stop}, ticks=8)
+        self.assertFalse(self.app.monitoring)
+        self.assertFalse(self.app.detection_on)
+        self.assertEqual(self.app.detection_button.cget("text"), "Start Detection")
+        self.assertEqual(self.status(), "Detection stopped.")
+
+    def test_quick_start_stop_start_ends_running_once(self):
+        def start_stop_start():
+            for _ in range(3):
+                self.app.toggle_detection()
+
+        self.run_ui({0: start_stop_start}, ticks=8)
+        self.assertTrue(self.app.monitoring)
+        self.assertTrue(self.app.detection_on)
+        self.assertEqual(self.app.detection_button.cget("text"), "Stop Detection")
+        self.assertFalse(self.app.monitor_task.done())
 
     def test_test_vibration_needs_detection_running(self):
         self.run_ui(
@@ -616,6 +674,77 @@ class OverlayAndCalibrationTests(GuiTestCase):
         with open(self.settings_path, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["calibration"], {})
 
+
+    def open_calibration(self):
+        patch = mock.patch.object(self.app, "_show_overlay", self.attach_canvas)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.app.open_calibration()
+        self.app.calibration_window.withdraw()
+
+    def test_impossible_number_is_ignored(self):
+        self.open_calibration()
+        dx_var, _, scale_var = self.app.calibration_vars["health"]
+        for text in ("inf", "-inf", "1e999", "nan"):
+            dx_var.set(text)
+            # Called directly too: Tk swallows errors raised in traces.
+            self.app._on_calibration_change("health", "3440x1440")
+        self.assertEqual(self.app.settings["calibration"], {})
+        dx_var.set("0")
+        scale_var.set("inf")
+        self.app._on_calibration_change("health", "3440x1440")
+        self.assertEqual(
+            self.app.settings["calibration"]["3440x1440"]["health"]["scale"],
+            tb.CALIBRATION_SCALE_RANGE[1],
+        )
+
+    def test_off_screen_group_is_warned_about(self):
+        self.open_calibration()
+        self.assertEqual(self.app.calibration_warning_var.get(), "")
+        dx_var, _, _ = self.app.calibration_vars["health"]
+        dx_var.set("-40")
+        self.assertIn("Health figure", self.app.calibration_warning_var.get())
+        self.assertNotIn("Raid", self.app.calibration_warning_var.get())
+        dx_var.set("0")
+        self.assertEqual(self.app.calibration_warning_var.get(), "")
+
+    def test_calibration_follows_a_monitor_change(self):
+        self.open_calibration()
+        self.assertEqual(self.app.calibration_size, (3440, 1440))
+        small = _support.FakeCapture(1920, 1080)
+        monitor = tb.Monitor(0, 1, r"\\.\DISPLAY2", "Display 2", False)
+
+        def set_monitor(_monitor):
+            self.detector.capture = small
+
+        with mock.patch.object(self.detector, "set_monitor", set_monitor):
+            self.run_ui(
+                {0: lambda: self.app.run_async(self.app._switch_monitor(monitor))},
+                ticks=5,
+            )
+        self.assertIsNotNone(self.app.calibration_window)
+        self.assertEqual(self.app.calibration_size, (1920, 1080))
+        self.app.calibration_window.withdraw()
+        self.app.calibration_vars["health"][0].set("7")
+        self.assertEqual(
+            self.app.settings["calibration"], {"1920x1080": {"health": {
+                "dx": 7, "dy": 0, "scale": 1.0}}}
+        )
+
+    def test_overlay_reads_the_detector_on_the_detection_thread(self):
+        threads = []
+        original = self.detector.health_region
+
+        def recording(*args):
+            threads.append(threading.current_thread().name)
+            return original(*args)
+
+        self.attach_canvas()
+        with mock.patch.object(self.detector, "health_region", recording):
+            self.app._redraw_overlay()
+            self.open_calibration()
+        self.assertTrue(threads)
+        self.assertTrue(all(name.startswith("detection") for name in threads), threads)
 
 class MonitorChoiceTests(GuiTestCase):
     def test_missing_saved_monitor_falls_back_to_primary(self):

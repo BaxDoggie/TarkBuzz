@@ -10,7 +10,7 @@ import TarkBuzz as tb
 
 CAMERAS_CREATED_AT_IMPORT = list(_support.camera_creations)
 
-REF = (tb.Reference_screen_width, tb.Reference_screen_height)
+REF = (tb.REFERENCE_SCREEN_WIDTH, tb.REFERENCE_SCREEN_HEIGHT)
 RESOLUTIONS = [(2560, 1440), (1920, 1080), (1600, 900), (1366, 768), (1280, 720)]
 
 
@@ -45,32 +45,63 @@ class FakeClock:
 
 
 class ScalingTests(unittest.TestCase):
-    """Scaling must match the detection test bench: width and height are
-    scaled separately from the 3440x1440 reference, truncating to ints."""
+    """The game's UI keeps its shape on every screen: sizes scale by
+    ui_scale() in both directions. The health figure is anchored to the
+    top-left corner; the tab bar and raid badge to the middle of the screen."""
 
     def test_reference_resolution_is_unchanged(self):
-        for region in all_regions():
-            self.assertEqual(tb.scale_region(region, *REF), region)
+        self.assertEqual(tb.ui_scale(*REF), 1.0)
+        for anchor in (("start", "start"), ("centre", "start"), ("centre", "centre")):
+            for region in all_regions():
+                self.assertEqual(tb.scale_region(region, *REF, anchor), region)
 
-    def test_width_and_height_scale_separately(self):
+    def test_ui_scale_follows_the_16_9_area(self):
+        self.assertEqual(tb.ui_scale(2560, 1440), 1.0)
+        self.assertEqual(tb.ui_scale(5120, 1440), 1.0)  # super-ultrawide
+        self.assertEqual(tb.ui_scale(1920, 1080), 0.75)
+        self.assertEqual(tb.ui_scale(3840, 2160), 1.5)
+        self.assertEqual(tb.ui_scale(1920, 1200), 0.75)  # 16:10: width-limited
+        self.assertEqual(tb.ui_scale(1280, 1024), 0.5)  # 5:4: width-limited
+
+    def test_regions_keep_their_shape(self):
+        for width, height in RESOLUTIONS + [(1920, 1200), (1280, 1024), (5120, 1440)]:
+            scale = tb.ui_scale(width, height)
+            detector = tb.Detector(_support.FakeCapture(width, height))
+            regions = [(tb.HEALTH_FIGURE_REGION, detector.health_region(width, height))]
+            regions += [
+                (tb.INVENTORY_TAB_REGIONS[name], region)
+                for name, region in detector.inventory_tab_regions(width, height).items()
+            ]
+            for (l, t, r, b), (sl, st, sr, sb) in regions:
+                self.assertAlmostEqual(sr - sl, (r - l) * scale, delta=1, msg=(width, height))
+                self.assertAlmostEqual(sb - st, (b - t) * scale, delta=1, msg=(width, height))
+
+    def test_16_9_at_1440p_is_the_reference_without_the_side_margins(self):
+        detector = tb.Detector(_support.FakeCapture(2560, 1440))
+        # The HUD sits in the corner: the same pixels as at 3440x1440.
+        self.assertEqual(detector.health_region(2560, 1440), tb.HEALTH_FIGURE_REGION)
+        # Centred UI moves left by the 440 px margin a 3440 screen has.
+        for name, (l, t, r, b) in detector.inventory_tab_regions(2560, 1440).items():
+            self.assertEqual((l, t, r, b), tuple(
+                v - (440 if i % 2 == 0 else 0)
+                for i, v in enumerate(tb.INVENTORY_TAB_REGIONS[name])
+            ))
+
+    def test_wider_screens_move_centred_ui_to_the_middle(self):
+        detector = tb.Detector(_support.FakeCapture(5120, 1440))
+        self.assertEqual(detector.health_region(5120, 1440), tb.HEALTH_FIGURE_REGION)
+        l, t, r, b = tb.INVENTORY_TAB_REGIONS["OVERALL"]
         self.assertEqual(
-            tb.scale_region((3440, 1440, 1720, 720), 1920, 1080),
-            (1920, 1080, 960, 540),
+            detector.inventory_tab_regions(5120, 1440)["OVERALL"], (l + 840, t, r + 840, b)
         )
 
-    def test_matches_test_bench_formula_at_other_resolutions(self):
-        for width, height in [(2560, 1440), (1920, 1080), (3840, 2160), (1920, 1200)]:
-            for left, top, right, bottom in all_regions():
-                expected = (
-                    int(left * width / 3440),
-                    int(top * height / 1440),
-                    int(right * width / 3440),
-                    int(bottom * height / 1440),
-                )
-                self.assertEqual(
-                    tb.scale_region((left, top, right, bottom), width, height),
-                    expected,
-                )
+    def test_every_region_is_on_screen_at_common_resolutions(self):
+        for width, height in RESOLUTIONS + [
+            REF, (3840, 2160), (1920, 1200), (1680, 1050), (1280, 1024),
+            (2560, 1080), (5120, 1440),
+        ]:
+            detector = tb.Detector(_support.FakeCapture(width, height))
+            self.assertEqual(detector.groups_off_screen(width, height), [], (width, height))
 
 
 class InsetTests(unittest.TestCase):
@@ -85,14 +116,17 @@ class InsetTests(unittest.TestCase):
             )
 
     def test_sample_regions_never_collapse_on_small_screens(self):
-        for width, height in RESOLUTIONS:
-            inset = tb.detection_inset(width, height)
-            for region in all_regions():
-                left, top, right, bottom = tb.inset_region(
-                    tb.scale_region(region, width, height), inset
-                )
-                self.assertGreater(right - left, 0, (width, height, region))
-                self.assertGreater(bottom - top, 0, (width, height, region))
+        for width, height in RESOLUTIONS + [(1280, 1024)]:
+            detector = tb.Detector(_support.FakeCapture(width, height))
+            inset = detector.inventory_inset(width, height)
+            regions = [
+                tb.inset_region(region, inset)
+                for region in detector.inventory_tab_regions(width, height).values()
+            ]
+            regions.append(detector.raid_outcome_region(width, height))
+            for left, top, right, bottom in regions:
+                self.assertGreater(right - left, 0, (width, height))
+                self.assertGreater(bottom - top, 0, (width, height))
 
     def test_inset_region_leaves_at_least_one_pixel(self):
         self.assertEqual(tb.inset_region((10, 10, 13, 20), 4), (11, 14, 12, 16))
@@ -116,20 +150,36 @@ class DetectorRegionTests(unittest.TestCase):
             inset = tb.detection_inset(width, height)
             self.assertEqual(
                 detector.health_region(width, height),
-                tb.scale_region(tb.HEALTH_FIGURE_REGION, width, height),
+                tb.scale_region(tb.HEALTH_FIGURE_REGION, width, height, tb.HEALTH_ANCHOR),
             )
             self.assertEqual(
                 detector.inventory_tab_regions(width, height),
                 {
-                    name: tb.scale_region(region, width, height)
+                    name: tb.scale_region(region, width, height, tb.INVENTORY_ANCHOR)
                     for name, region in tb.INVENTORY_TAB_REGIONS.items()
                 },
             )
             self.assertEqual(detector.inventory_inset(width, height), inset)
             self.assertEqual(
                 detector.raid_outcome_region(width, height),
-                tb.inset_region(tb.scale_region(tb.RAID_OUTCOME_REGION, width, height), inset),
+                tb.inset_region(
+                    tb.scale_region(
+                        tb.RAID_OUTCOME_REGION, width, height, tb.RAID_OUTCOME_ANCHOR
+                    ),
+                    inset,
+                ),
             )
+
+    def test_reference_regions_are_exactly_as_tuned(self):
+        detector = tb.Detector(_support.FakeCapture())
+        self.assertEqual(detector.health_region(*REF), tb.HEALTH_FIGURE_REGION)
+        self.assertEqual(
+            detector.inventory_tab_regions(*REF), dict(tb.INVENTORY_TAB_REGIONS)
+        )
+        self.assertEqual(
+            detector.raid_outcome_region(*REF),
+            tb.inset_region(tb.RAID_OUTCOME_REGION, tb.DETECTION_INSET),
+        )
 
 
 class CalibrationTests(unittest.TestCase):
@@ -608,6 +658,131 @@ class GrabTests(unittest.TestCase):
         detector.get_inventory_status()
         detector.get_all_limb_colors()
         self.assertEqual(len(capture.regions), 3)
+
+
+    def test_region_off_the_screen_gives_an_empty_image(self):
+        # numpy would wrap a negative coordinate round to the far edge.
+        capture = capture_with(FakeCamera([numbered_screen()]))
+        for region in [(-2, 0, 3, 3), (0, -1, 3, 3), (4, 0, 7, 3), (0, 4, 3, 7)]:
+            self.assertEqual(capture.grab(region).size, 0, region)
+        self.assertEqual(capture.grab((0, 0, 6, 6)).shape, (6, 6, 3))
+
+
+class OffScreenTests(unittest.TestCase):
+    """Calibration can move a group (partly) off the screen."""
+
+    def screen_capture(self, screen):
+        return capture_with(FakeCamera([screen]))
+
+    def test_off_screen_groups_are_reported(self):
+        detector = tb.Detector(_support.FakeCapture())
+        self.assertEqual(detector.groups_off_screen(*REF), [])
+        detector.set_calibrations({"3440x1440": {
+            "health": tb.GroupCalibration(dx=-40),
+            "raid": tb.GroupCalibration(dy=600),
+        }})
+        self.assertEqual(detector.groups_off_screen(*REF), ["health", "raid"])
+        detector.set_calibrations({"3440x1440": {"inventory": tb.GroupCalibration(dy=-10)}})
+        self.assertEqual(detector.groups_off_screen(*REF), ["inventory"])
+
+    def test_figure_moved_partly_off_screen_reads_as_hidden(self):
+        screen = paint_screen({limb: BGR["green"] for limb in tb.LIMB_KEYS})
+        detector = tb.Detector(self.screen_capture(screen))
+        detector.set_calibrations({"3440x1440": {"health": tb.GroupCalibration(dx=-40)}})
+        frame, mask = detector.capture_health_figure()
+        self.assertEqual(tb.classify_health_figure(frame, mask), (False, {}))
+        clock = FakeClock()
+        clock.install(self)
+        self.assertEqual(detector.get_inventory_status(), "Checking")
+        self.assertIsNone(detector.get_raid_outcome())
+
+
+class OtherResolutionScreenTests(unittest.TestCase):
+    """Real recorded figures drawn the way the game draws them on other
+    screens (same shape, scaled by ui_scale), not with TarkBuzz's own
+    scaling, so these check the scaling itself."""
+
+    def setUp(self):
+        self.clock = FakeClock()
+        self.clock.install(self)
+
+    def game_screen(self, width, height, health_name, tabs_name=None):
+        scale = tb.ui_scale(width, height)
+        screen = np.zeros((height, width, 3), np.uint8)
+        figure = fixture(health_name)
+        left, top, _, _ = tb.HEALTH_FIGURE_REGION
+        size = (round(figure.shape[1] * scale), round(figure.shape[0] * scale))
+        if scale != 1.0:
+            figure = cv2.resize(figure, size, interpolation=cv2.INTER_AREA)
+        x, y = round(left * scale), round(top * scale)
+        screen[y:y + figure.shape[0], x:x + figure.shape[1]] = figure
+        if tabs_name:
+            tabs = cv2.imread(os.path.join(FIXTURES, f"inventory_{tabs_name}.png"))
+            if scale != 1.0:
+                tabs = cv2.resize(
+                    tabs,
+                    (round(tabs.shape[1] * scale), round(tabs.shape[0] * scale)),
+                    interpolation=cv2.INTER_AREA,
+                )
+            # Saved from (455, 5) at 3440x1440; the tab bar is centred.
+            x = round(width / 2 + (455 - 1720) * scale)
+            y = round(5 * scale)
+            screen[y:y + tabs.shape[0], x:x + tabs.shape[1]] = tabs
+        return screen
+
+    def classify(self, width, height, name):
+        detector = tb.Detector(_support.FakeCapture(width, height,
+                                                    self.game_screen(width, height, name)))
+        return tb.classify_health_figure(*detector.capture_health_figure())
+
+    def test_recorded_figures_read_the_same_at_16_9_1440p(self):
+        for name in ("healthy_dark", "damaged_black_arm_bright", "damaged_red_head",
+                     "damaged_olive"):
+            self.assertEqual(
+                self.classify(2560, 1440, name),
+                tb.classify_health_figure(fixture(name), tb.health_outline_mask()),
+                name,
+            )
+
+    def test_recorded_figures_read_at_smaller_screens(self):
+        for width, height in [(1920, 1080), (1920, 1200), (3840, 2160)]:
+            visible, colours = self.classify(width, height, "healthy_dark")
+            self.assertTrue(visible, (width, height))
+            self.assertEqual(colours, {l: "green" for l in tb.LIMB_KEYS}, (width, height))
+            visible, colours = self.classify(width, height, "damaged_red_head")
+            self.assertTrue(visible, (width, height))
+            self.assertEqual(colours["head"], "red", (width, height))
+            self.assertEqual(colours["right_arm"], "black", (width, height))
+            self.assertEqual(colours["thorax"], "yellow", (width, height))
+
+    def test_old_separate_scaling_misread_16_9(self):
+        # What the previous scaling read at 2560x1440: the figure squashed
+        # to three quarters of its width, so the outlines missed.
+        screen = self.game_screen(2560, 1440, "healthy_dark")
+        left, top, right, bottom = (23, 28, 119, 322)
+        mask = cv2.resize(tb.health_outline_mask(), (right - left, bottom - top),
+                          interpolation=cv2.INTER_NEAREST)
+        visible, colours = tb.classify_health_figure(screen[top:bottom, left:right], mask)
+        self.assertNotEqual(colours, {l: "green" for l in tb.LIMB_KEYS})
+
+    def inventory_status(self, width, height, name):
+        detector = tb.Detector(_support.FakeCapture(
+            width, height, self.game_screen(width, height, name, tabs_name=name)
+        ))
+        for _ in range(tb.INVENTORY_CONFIRM_SAMPLES):
+            self.clock.now += tb.INVENTORY_SAMPLE_INTERVAL
+            status = detector.get_inventory_status()
+        return status
+
+    def test_inventory_at_other_screens(self):
+        for width, height in [(2560, 1440), (5120, 1440), (1920, 1080)]:
+            self.assertEqual(
+                self.inventory_status(width, height, "open"), "In inventory", (width, height)
+            )
+            self.assertEqual(
+                self.inventory_status(width, height, "sky_not_inventory"),
+                "Not in inventory", (width, height),
+            )
 
 
 if __name__ == "__main__":
