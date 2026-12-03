@@ -32,6 +32,7 @@ if ($LASTEXITCODE -ne 0) { throw "Tests failed; not building" }
     --onefile `
     --windowed `
     --name TarkBuzz `
+    --icon "$PSScriptRoot\assets\TarkBuzz.ico" `
     --workpath (Join-Path $buildRoot "work") `
     --specpath $buildRoot `
     --distpath dist `

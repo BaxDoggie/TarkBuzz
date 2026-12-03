@@ -24,6 +24,7 @@ RAID_VIBRATION_SECONDS = 60.0
 RECONNECT_INTERVAL_SECONDS = 5.0
 SCAN_SECONDS = 10.0
 SETTINGS_SAVE_DELAY_MS = 500
+APP_ICON_FILE = os.path.join("assets", "TarkBuzz.ico")
 
 RAID_OUTCOME_LABELS = {
     "kia": "killed in action",
@@ -2004,6 +2005,11 @@ def configure_logging():
 def main():
     configure_logging()
     root = tk.Tk()
+    try:
+        # default= gives the same icon to any dialog windows opened later.
+        root.iconbitmap(default=tarkbuzz._resource_path(APP_ICON_FILE))
+    except tk.TclError as e:
+        log.warning("Could not load the window icon: %s", e)
     app = TarkBuzzGUI(root)
     root.protocol("WM_DELETE_WINDOW", app.on_quit)
     root.mainloop()
