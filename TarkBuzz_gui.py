@@ -20,11 +20,23 @@ import TarkBuzz_settings as settings_store
 log = logging.getLogger("tarkbuzz")
 
 TEST_VIBRATION_SECONDS = 3
-RAID_VIBRATION_SECONDS = 60.0
 RECONNECT_INTERVAL_SECONDS = 5.0
 SCAN_SECONDS = 10.0
 SETTINGS_SAVE_DELAY_MS = 500
 APP_ICON_FILE = os.path.join("assets", "TarkBuzz.ico")
+# Damage vibration stops once the health figure has been hidden this long
+# outside the inventory (menus, loading, the game closed or minimised).
+HIDDEN_HOLD_SECONDS = 20.0
+# Longest the window waits for the detection thread before giving up.
+DETECT_NOW_TIMEOUT_SECONDS = 2.0
+
+# Panic stop: a key combination that works while the game is in front.
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_NOREPEAT = 0x4000
+VK_END = 0x23
+PANIC_HOTKEY = (MOD_CONTROL | MOD_ALT, VK_END)
+PANIC_HOTKEY_LABEL = "Ctrl+Alt+End"
 
 RAID_OUTCOME_LABELS = {
     "kia": "killed in action",
@@ -75,6 +87,8 @@ LEVEL_COLOURS = {
     "yellow_limb": DARK_THEME["warning"],
     "red_limb": DARK_THEME["error"],
     "black_limb": "#a3abb9",
+    "max_level": DARK_THEME["accent"],
+    "raid_level": DARK_THEME["accent"],
 }
 
 # Foreground and background of the limb "Detected" badges.
@@ -104,6 +118,23 @@ LIMB_OVERLAY_COLOURS = {
     "right_leg": "#ff667a",
     "left_leg": "#68a0ff",
 }
+
+
+def _device_name(device):
+    try:
+        return device.name
+    except Exception:
+        return str(device)
+
+
+def _can_vibrate(device):
+    """True when a Buttplug device has a vibrator. Sending VIBRATE to one
+    without (a stroker, say) raises an error."""
+    try:
+        return bool(device.has_output(OutputType.VIBRATE))
+    except Exception as e:
+        log.warning("Could not read the outputs of %s: %s", _device_name(device), e)
+        return False
 
 
 # ----------------------------------------------------------------------
@@ -179,6 +210,73 @@ def render_image(master, width, height, background, layers):
         rows.append("{" + " ".join(row) + "}")
     image.put(" ".join(rows))
     return image
+
+
+class GlobalHotkey:
+    """A system-wide key combination, registered on its own thread.
+
+    RegisterHotKey delivers WM_HOTKEY to the thread that registered it, so
+    that thread runs a message loop and calls callback() (from that
+    thread) each time the keys are pressed.
+    """
+
+    WM_HOTKEY = 0x0312
+    WM_QUIT = 0x0012
+
+    def __init__(self, modifiers, key, callback):
+        self.modifiers = modifiers
+        self.key = key
+        self.callback = callback
+        self.registered = False
+        self._ready = threading.Event()
+        self._thread_id = None
+        self._thread = threading.Thread(target=self._run, name="hotkey", daemon=True)
+
+    def start(self, timeout=2.0):
+        """Register the hotkey. Returns False if another program has it."""
+        self._thread.start()
+        self._ready.wait(timeout)
+        return self.registered
+
+    def _run(self):
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.RegisterHotKey.argtypes = [
+            wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT,
+        ]
+        user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT,
+        ]
+        self._thread_id = kernel32.GetCurrentThreadId()
+        self.registered = bool(user32.RegisterHotKey(
+            None, 1, self.modifiers | MOD_NOREPEAT, self.key
+        ))
+        self._ready.set()
+        if not self.registered:
+            return
+        try:
+            message = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                if message.message == self.WM_HOTKEY:
+                    try:
+                        self.callback()
+                    except Exception as e:
+                        log.warning("Hotkey action failed: %s", e)
+        finally:
+            user32.UnregisterHotKey(None, 1)
+
+    def stop(self):
+        if self._thread_id is not None and self.registered:
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.PostThreadMessageW.argtypes = [
+                wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+            ]
+            user32.PostThreadMessageW(self._thread_id, self.WM_QUIT, 0, 0)
 
 
 class Tooltip:
@@ -302,6 +400,14 @@ class TarkBuzzGUI:
         self.raid_vibration_state = {}
         self.dynamic_buzz_state = False
         self.pause_in_inventory_state = True
+        self.pause_when_not_in_front_state = True
+        self.max_level_state = self.settings["max_level"]
+        self.raid_level_state = self.settings["raid_level"]
+        self.raid_seconds_state = self.settings["raid_seconds"]
+        # Devices whose last command failed, so each failure is logged once.
+        self._failed_devices = set()
+        self._output_text = None
+        self.panic_hotkey = None
 
         # Persistent event loop for async operations
         self.loop = asyncio.new_event_loop()
@@ -477,45 +583,32 @@ class TarkBuzzGUI:
         tarkbuzz.set_colour_levels(levels)
 
         for i, (key, label, meaning) in enumerate(zip(COLOR_KEYS, COLOR_LABELS, COLOR_MEANINGS)):
-            initial_val = levels[key]
-            ttk.Label(sliders, text="●", style=f"Swatch.{key}.TLabel").grid(
-                row=i, column=0, sticky="w", padx=(0, 8), pady=3
-            )
-            name = ttk.Frame(sliders, style="CardBody.TFrame")
-            name.grid(row=i, column=1, sticky="w", pady=3)
-            ttk.Label(name, text=label.replace(" Limb", ""), style="Card.TLabel").pack(
-                side=tk.LEFT
-            )
-            ttk.Label(name, text=meaning, style="CardCaption.TLabel").pack(
-                side=tk.LEFT, padx=(6, 0)
-            )
-            v = tk.DoubleVar(value=initial_val)
-            s = ttk.Scale(
-                sliders,
-                from_=0.0,
-                to=1.0,
-                orient=tk.HORIZONTAL,
-                variable=v,
-                style=f"{key}.Horizontal.TScale",
-            )
-            s.grid(row=i, column=2, sticky="we", padx=12, pady=3)
-            val_label = ttk.Label(
-                sliders, text=f"{initial_val:.2f}", width=4, anchor="e", style="Value.TLabel"
-            )
-            val_label.grid(row=i, column=3, sticky="e", pady=3)
 
-            def make_trace(color_key, var, lab):
-                def on_change(*_):
-                    # Apply what the label shows, so 0.75 on screen is 0.75 sent.
-                    value = round(float(var.get()), 2)
-                    lab.config(text=f"{value:.2f}")
-                    tarkbuzz.set_colour_levels({color_key: value})
-                    self.settings["colour_levels"][color_key] = value
-                    self._settings_changed()
-                return on_change
+            def apply_colour(value, color_key=key):
+                tarkbuzz.set_colour_levels({color_key: value})
+                self.settings["colour_levels"][color_key] = value
 
-            v.trace_add("write", make_trace(key, v, val_label))
-            self.level_vars[key] = v
+            self.level_vars[key] = self._level_slider(
+                sliders, i, key, label.replace(" Limb", ""), meaning,
+                levels[key], apply_colour,
+            )
+
+        row = len(COLOR_KEYS)
+        ttk.Separator(sliders).grid(row=row, column=0, columnspan=4, sticky="ew", pady=8)
+
+        def apply_max(value):
+            self.max_level_state = value
+            self.settings["max_level"] = value
+
+        self.max_level_var = self._level_slider(
+            sliders, row + 1, "max_level", "Max", "Caps every buzz",
+            self.settings["max_level"], apply_max,
+        )
+        Tooltip(
+            self.max_level_var.scale,
+            "Nothing is ever sent stronger than this: damage, pulses, the raid "
+            "outcome buzz and Test Vibration.",
+        )
 
         reset_button = ttk.Button(
             sliders,
@@ -523,13 +616,56 @@ class TarkBuzzGUI:
             style="Link.TButton",
             command=self.reset_to_default,
         )
-        reset_button.grid(row=len(COLOR_KEYS), column=0, columnspan=4, sticky="e", pady=(6, 0))
+        reset_button.grid(row=row + 2, column=0, columnspan=4, sticky="e", pady=(6, 0))
         Tooltip(
             reset_button,
             "Put the sliders back to "
             + ", ".join(f"{DEFAULT_LEVELS[key]:.2f}" for key in COLOR_KEYS)
             + ".",
         )
+
+    def _level_slider(self, parent, row, key, label, caption, initial, apply):
+        """A 0-1 slider row: swatch, name, caption, slider and value.
+
+        apply(value) runs on every change with the value rounded to what the
+        label shows, so 0.75 on screen is 0.75 sent; settings are then saved.
+        Returns the slider's DoubleVar, with the Scale as its .scale.
+        """
+        if label:
+            ttk.Label(parent, text="●", style=f"Swatch.{key}.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 8), pady=3
+            )
+            name = ttk.Frame(parent, style="CardBody.TFrame")
+            name.grid(row=row, column=1, sticky="w", pady=3)
+            ttk.Label(name, text=label, style="Card.TLabel").pack(side=tk.LEFT)
+            if caption:
+                ttk.Label(name, text=caption, style="CardCaption.TLabel").pack(
+                    side=tk.LEFT, padx=(6, 0)
+                )
+        variable = tk.DoubleVar(value=initial)
+        scale = ttk.Scale(
+            parent,
+            from_=0.0,
+            to=1.0,
+            orient=tk.HORIZONTAL,
+            variable=variable,
+            style=f"{key}.Horizontal.TScale",
+        )
+        scale.grid(row=row, column=2, sticky="we", padx=12, pady=3)
+        value_label = ttk.Label(
+            parent, text=f"{initial:.2f}", width=4, anchor="e", style="Value.TLabel"
+        )
+        value_label.grid(row=row, column=3, sticky="e", pady=3)
+
+        def on_change(*_):
+            value = round(float(variable.get()), 2)
+            value_label.config(text=f"{value:.2f}")
+            apply(value)
+            self._settings_changed()
+
+        variable.trace_add("write", on_change)
+        variable.scale = scale
+        return variable
 
     def _build_limb_panel(self, parent):
         card, limb_frame = self._card(
@@ -605,15 +741,34 @@ class TarkBuzzGUI:
         pause.grid(row=1, column=0, columnspan=3, sticky="w", pady=2)
         Tooltip(pause, "Stop vibrating while your inventory is open.")
 
-        ttk.Separator(options).grid(row=2, column=0, columnspan=3, sticky="ew", pady=10)
+        self.pause_when_not_in_front = tk.BooleanVar(
+            value=self.settings["pause_when_game_not_in_front"]
+        )
+        self._bind_bool(
+            self.pause_when_not_in_front,
+            lambda on: setattr(self, "pause_when_not_in_front_state", on),
+            ("pause_when_game_not_in_front",),
+        )
+        front = ttk.Checkbutton(
+            options, text="Pause When Game Isn't In Front",
+            variable=self.pause_when_not_in_front,
+        )
+        front.grid(row=2, column=0, columnspan=3, sticky="w", pady=2)
+        Tooltip(
+            front,
+            "Stop vibrating while another window (including this one) is in "
+            "front of Escape from Tarkov, such as after alt-tab.",
+        )
+
+        ttk.Separator(options).grid(row=3, column=0, columnspan=3, sticky="ew", pady=10)
         ttk.Label(options, text="Raid outcome buzz", style="Card.TLabel").grid(
-            row=3, column=0, columnspan=3, sticky="w"
+            row=4, column=0, columnspan=3, sticky="w"
         )
         ttk.Label(
             options,
-            text=f"Maximum vibration for up to {RAID_VIBRATION_SECONDS:g} seconds when a raid ends:",
+            text="Buzz when a raid ends as:",
             style="CardCaption.TLabel",
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(0, 4))
 
         self.raid_vibration_enabled = {}
         outcome_options = (
@@ -624,7 +779,7 @@ class TarkBuzzGUI:
         for column, (outcome, label) in enumerate(outcome_options):
             enabled = tk.BooleanVar(value=self.settings["raid_vibration"][outcome])
             ttk.Checkbutton(options, text=label, variable=enabled).grid(
-                row=5, column=column, sticky="w", padx=(0, 14), pady=2
+                row=6, column=column, sticky="w", padx=(0, 14), pady=2
             )
             self.raid_vibration_enabled[outcome] = enabled
             self._bind_bool(
@@ -632,6 +787,49 @@ class TarkBuzzGUI:
                 lambda on, o=outcome: self.raid_vibration_state.__setitem__(o, on),
                 ("raid_vibration", outcome),
             )
+
+        strength = ttk.Frame(options, style="CardBody.TFrame")
+        strength.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        strength.grid_columnconfigure(2, weight=1)
+        ttk.Label(strength, text="Level", style="Field.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w"
+        )
+
+        def apply_raid_level(value):
+            self.raid_level_state = value
+            self.settings["raid_level"] = value
+
+        self.raid_level_var = self._level_slider(
+            strength, 0, "raid_level", None, None,
+            self.settings["raid_level"], apply_raid_level,
+        )
+        seconds = ttk.Frame(options, style="CardBody.TFrame")
+        seconds.grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ttk.Label(seconds, text="For up to", style="Field.TLabel").pack(side=tk.LEFT)
+        self.raid_seconds_var = tk.StringVar(value=str(self.settings["raid_seconds"]))
+        low, high = settings_store.RAID_SECONDS_RANGE
+        seconds_box = ttk.Spinbox(
+            seconds, textvariable=self.raid_seconds_var, from_=low, to=high,
+            increment=5, width=5,
+        )
+        seconds_box.pack(side=tk.LEFT, padx=8)
+        ttk.Label(seconds, text="seconds", style="Field.TLabel").pack(side=tk.LEFT)
+        self.raid_seconds_var.trace_add("write", lambda *_: self._on_raid_seconds_change())
+        Tooltip(
+            seconds_box,
+            f"{low} to {high} seconds. The buzz stops early as soon as you are "
+            "back in a raid.",
+        )
+
+    def _on_raid_seconds_change(self):
+        try:
+            value = float(self.raid_seconds_var.get())
+        except ValueError:
+            return  # half-typed; wait for a number
+        cleaned = settings_store.clean({"raid_seconds": value})["raid_seconds"]
+        self.raid_seconds_state = cleaned
+        self.settings["raid_seconds"] = cleaned
+        self._settings_changed()
 
     def _build_live_panel(self):
         live = ttk.Frame(self.root, style="Card.TFrame", padding=(16, 10))
@@ -642,9 +840,11 @@ class TarkBuzzGUI:
         # panel shows it without the prefix under its own heading.
         self.raid_status_var = tk.StringVar(value="Raid status: detection not running")
         self.inventory_status_var = tk.StringVar(value="Inventory: -")
+        self.output_status_var = tk.StringVar(value="Output: -")
         for row, (heading, variable, prefix) in enumerate((
             ("RAID", self.raid_status_var, "Raid status:"),
             ("INVENTORY", self.inventory_status_var, "Inventory:"),
+            ("OUTPUT", self.output_status_var, "Output:"),
         )):
             ttk.Label(live, text=heading, style="LiveHeading.TLabel").grid(
                 row=row, column=0, sticky="w", padx=(0, 14), pady=2
@@ -678,7 +878,8 @@ class TarkBuzzGUI:
         Tooltip(
             self.detection_button,
             "Start or stop reading the screen. Works without a device. "
-            "Stopping also stops all vibration but stays connected.",
+            "Stopping also stops all vibration but stays connected. "
+            f"{PANIC_HOTKEY_LABEL} does the same from anywhere, even in game.",
         )
         self.test_button = ttk.Button(
             actions,
@@ -711,7 +912,10 @@ class TarkBuzzGUI:
     def _build_status_bar(self):
         bar = ttk.Frame(self.root, padding=(16, 6), style="StatusBar.TFrame")
         bar.grid(row=5, column=0, sticky="ew")
-        self.status_var = tk.StringVar(value="Ready. Connect to Intiface or start detection.")
+        self.status_var = tk.StringVar(
+            value="Ready. Connect to Intiface or start detection. "
+            f"Panic stop: {PANIC_HOTKEY_LABEL}."
+        )
         self.status_label = ttk.Label(
             bar, textvariable=self.status_var, style="StatusBar.TLabel"
         )
@@ -816,8 +1020,25 @@ class TarkBuzzGUI:
 
         The Detector and its screen capture are only used from that thread,
         so the overlay and calibration window read them through here.
+        Returns None, with a message in the status bar, when the thread is
+        busy for longer than DETECT_NOW_TIMEOUT_SECONDS or fn fails, so a
+        stuck screen capture never freezes or breaks the window.
         """
-        return self.detection_executor.submit(fn, *args).result(timeout=5)
+        try:
+            return self.detection_executor.submit(fn, *args).result(
+                timeout=DETECT_NOW_TIMEOUT_SECONDS
+            )
+        except TimeoutError:
+            log.warning("Detection thread busy; skipped %s", getattr(fn, "__name__", fn))
+            self._apply_status(
+                "Screen capture is not responding. Try again in a moment.", error=True
+            )
+        except RuntimeError as e:  # the worker was shut down (quitting)
+            log.warning("Detection thread unavailable: %s", e)
+        except Exception as e:
+            log.exception("Reading the detection areas failed")
+            self._apply_status(f"Could not read the detection areas: {e}", error=True)
+        return None
 
     # ------------------------------------------------------------------
     # Settings
@@ -964,6 +1185,8 @@ class TarkBuzzGUI:
         if self.detection_overlay is None:
             return
         shapes = self.detect_now(self._overlay_shapes)
+        if shapes is None:
+            return
         width, height = shapes["size"]
         left, top = shapes["origin"]
         self.detection_overlay.geometry(f"{width}x{height}{left:+d}{top:+d}")
@@ -1009,7 +1232,10 @@ class TarkBuzzGUI:
             self.calibration_window.lift()
             return
         self._show_overlay()
-        width, height = self.detect_now(self.detector.screen_size)
+        size = self.detect_now(self.detector.screen_size)
+        if size is None:
+            return
+        width, height = size
         key = tarkbuzz.resolution_key(width, height)
         self.calibration_size = (width, height)
 
@@ -1094,6 +1320,8 @@ class TarkBuzzGUI:
         off_screen = self.detect_now(
             self.detector.groups_off_screen, *self.calibration_size
         )
+        if off_screen is None:
+            return  # couldn't check; keep what is shown
         if off_screen:
             names = ", ".join(tarkbuzz.CALIBRATION_GROUPS[g] for g in off_screen)
             self.calibration_warning_var.set(
@@ -1445,14 +1673,21 @@ class TarkBuzzGUI:
 
     def _sample_limbs_blocking(self):
         colors = self.detector.get_all_limb_colors()
-        return colors, self.detector.get_limb_detection_statuses()
+        return (
+            colors,
+            self.detector.get_limb_detection_statuses(),
+            self.detector.figure_state(),
+        )
 
     async def sample_limbs(self):
-        """Sample limb colours off the event loop and refresh the limb labels."""
+        """Sample limb colours off the event loop and refresh the limb labels.
+
+        Returns (colors, figure): figure is Detector.figure_state().
+        """
         generation = self.monitor_generation
-        colors, statuses = await self.detect(self._sample_limbs_blocking)
+        colors, statuses, figure = await self.detect(self._sample_limbs_blocking)
         self.call_in_ui(self._apply_limb_status, statuses, generation)
-        return colors
+        return colors, figure
 
     def enabled_limb_levels(self, colors):
         return {
@@ -1474,21 +1709,44 @@ class TarkBuzzGUI:
         return self.monitoring and generation == self.monitor_generation
 
     async def set_all_devices(self, level, force=False, active=None):
-        """Send a vibration level to every device.
+        """Send a vibration level to every device that can vibrate.
 
-        Skips devices already at that level unless force is set, so the
-        monitor loop does not resend the same command every pass. With an
-        active() check, stops sending as soon as it returns False.
+        The level is capped at the Max slider. Devices already at that level
+        are skipped unless force is set, so the monitor loop does not resend
+        the same command every pass. Devices are sent to at the same time,
+        and one failing never stops the others. With an active() check,
+        nothing is sent once it returns False.
         """
-        level = float(level)
-        for device in list(self.devices):
-            if active is not None and not active():
-                return
-            key = id(device)
-            if not force and self._sent_levels.get(key) == level:
-                continue
+        level = min(float(level), float(self.max_level_state))
+        if active is not None and not active():
+            return
+        targets = [
+            device for device in list(self.devices)
+            if force or self._sent_levels.get(id(device)) != level
+        ]
+        if targets:
+            await asyncio.gather(*(self._send_level(d, level) for d in targets))
+
+    async def _send_level(self, device, level):
+        key = id(device)
+        try:
             await device.run_output(DeviceOutputCommand(OutputType.VIBRATE, level))
-            self._sent_levels[key] = level
+        except Exception as e:
+            # Not recorded as sent, so it is tried again on the next pass;
+            # logged once until it works again.
+            self._sent_levels.pop(key, None)
+            if key not in self._failed_devices:
+                self._failed_devices.add(key)
+                log.warning("Could not send to %s: %s", _device_name(device), e)
+            return
+        self._failed_devices.discard(key)
+        self._sent_levels[key] = level
+
+    def _set_output(self, text):
+        """Show what is being sent in the Output line (asyncio thread)."""
+        if text != self._output_text:
+            self._output_text = text
+            self.call_in_ui(self.output_status_var.set, f"Output: {text}")
 
     async def play_pattern(self, pattern, active, is_test=False):
         """Play a dynamic buzz pattern on every device, then stop them.
@@ -1539,15 +1797,16 @@ class TarkBuzzGUI:
         if client is not self.client:
             return
         devices = list(client.devices.values())
-        self.devices = devices
-        current = {id(d) for d in devices}
+        # Only devices that can vibrate are sent to; the rest (such as
+        # strokers) are listed but left alone.
+        self.devices = [d for d in devices if _can_vibrate(d)]
+        current = {id(d) for d in self.devices}
         self._sent_levels = {k: v for k, v in self._sent_levels.items() if k in current}
-        names = []
-        for d in devices:
-            try:
-                names.append(d.name)
-            except Exception:
-                names.append(str(d))
+        self._failed_devices &= current
+        names = [
+            _device_name(d) + ("" if id(d) in current else " (can't vibrate, ignored)")
+            for d in devices
+        ]
         self.call_in_ui(self._show_devices, names)
         count = len(devices)
         self._set_connection(f"Connected: {count} device{'' if count == 1 else 's'}")
@@ -1680,7 +1939,7 @@ class TarkBuzzGUI:
                 if client is not self.client:
                     return
                 await client.stop_scanning()
-                count = len(self.devices)
+                count = len(client.devices)
                 self.set_status(
                     f"Scan finished: {count} device{'' if count == 1 else 's'} connected."
                 )
@@ -1721,6 +1980,7 @@ class TarkBuzzGUI:
             self.raid_vibration_until = None
             await self.detect(self.detector.reset)
             self._last_inventory_status = None
+            self._output_text = None
             # A new generation makes any older monitor loop exit.
             self.monitor_generation += 1
             self.monitoring = True
@@ -1734,6 +1994,7 @@ class TarkBuzzGUI:
             self.monitoring = False
             self.monitor_generation += 1
             await self.stop_all_devices()
+            self._output_text = None
             self.call_in_ui(self._show_detection_stopped)
 
     def _show_detection_running(self):
@@ -1741,7 +2002,7 @@ class TarkBuzzGUI:
         self.detection_button.configure(text="Stop Detection", style="Stop.TButton")
         self.detection_state_var.set("Detecting")
         self.detection_dot.configure(style="PillDot.ok.TLabel")
-        self.raid_status_var.set("Raid status: waiting for raid start (all health regions green)")
+        self.raid_status_var.set("Raid status: waiting for raid start (health figure on screen)")
         self.inventory_status_var.set("Inventory: Checking")
 
     def _show_detection_stopped(self):
@@ -1751,9 +2012,58 @@ class TarkBuzzGUI:
         self.detection_dot.configure(style="PillDot.off.TLabel")
         self.raid_status_var.set("Raid status: detection not running")
         self.inventory_status_var.set("Inventory: -")
+        self.output_status_var.set("Output: Off")
         for limb in self.limb_status_vars:
             self.limb_status_vars[limb].set("Stopped")
             self.limb_status_labels[limb].configure(style="LimbStatus.Unknown.TLabel")
+
+    def panic_stop(self):
+        """Stop all vibration and detection at once (Tk thread).
+
+        Run by the panic hotkey; stays connected so Start Detection resumes.
+        """
+        log.warning("Panic stop")
+        self.detection_on = False
+
+        async def stop():
+            await self._stop_detection()
+            await self.stop_all_devices()
+
+        self.run_async(stop())
+        self._apply_status(
+            "Panic stop: all vibration stopped and detection is off. "
+            "Click Start Detection to carry on.",
+            error=True,
+        )
+
+    def start_panic_hotkey(self):
+        """Register the panic hotkey (called once from main())."""
+        self.panic_hotkey = GlobalHotkey(
+            *PANIC_HOTKEY, lambda: self.call_in_ui(self.panic_stop)
+        )
+        if not self.panic_hotkey.start():
+            self._apply_status(
+                f"The panic key {PANIC_HOTKEY_LABEL} is taken by another program. "
+                "Use Stop Detection to stop vibration.",
+                error=True,
+            )
+
+    @staticmethod
+    def _figure_back(colors, figure):
+        """True once the health figure is back on screen in a raid: all
+        limbs green, or the figure shown steadily with every limb read."""
+        return tarkbuzz.all_limbs_green(colors) or figure["steady"]
+
+    def _pause_reason(self, inventory_status, in_front, figure):
+        """Why damage vibration should be paused right now, or None."""
+        in_inventory = inventory_status == "In inventory"
+        if self.pause_in_inventory_state and in_inventory:
+            return "inventory open"
+        if not in_front:
+            return "game isn't in front"
+        if not in_inventory and figure["hidden_for"] >= HIDDEN_HOLD_SECONDS:
+            return "health figure hidden"
+        return None
 
     async def monitor_loop(self, generation):
         last_logged_levels = None
@@ -1769,26 +2079,31 @@ class TarkBuzzGUI:
                     self.call_in_ui(
                         self.inventory_status_var.set, f"Inventory: {inventory_status}",
                     )
+                in_front = (
+                    not self.pause_when_not_in_front_state
+                    or tarkbuzz.game_in_foreground()
+                )
 
-                colors = None
+                colors = figure = None
                 if not self.raid_started:
-                    colors = await self.sample_limbs()
-                    if not tarkbuzz.all_limbs_green(colors):
+                    colors, figure = await self.sample_limbs()
+                    if not self._figure_back(colors, figure):
+                        self._set_output("Off (waiting for raid start)")
                         await asyncio.sleep(0.1)
                         continue
 
                     self.raid_started = True
-                    log.info("All health regions are green; raid monitoring enabled")
+                    log.info("Health figure on screen; raid monitoring enabled")
                     self.set_raid_status("Raid status: in raid; monitoring")
 
                 now = time.monotonic()
                 if self.raid_end_outcome is not None:
-                    colors = await self.sample_limbs()
+                    colors, figure = await self.sample_limbs()
                     # While Test Vibration runs it owns the devices; it
                     # stops them itself when it finishes.
                     testing = self.testing_vibration
-                    if tarkbuzz.all_limbs_green(colors):
-                        log.info("Gameplay resumed: all health regions are green")
+                    if self._figure_back(colors, figure):
+                        log.info("Gameplay resumed: health figure on screen")
                         if self.raid_vibration_until is not None and not testing:
                             await self.set_all_devices(0.0, active=active)
                         self.raid_end_outcome = None
@@ -1800,16 +2115,17 @@ class TarkBuzzGUI:
                         until = self.raid_vibration_until
                         if until is not None and now < until:
                             if not testing:
-                                # Only resends after a test changed the level.
-                                await self.set_all_devices(1.0, active=active)
+                                await self._raid_buzz(in_front, active)
                         elif until is not None:
                             if not testing:
                                 await self.set_all_devices(0.0, active=active)
                             self.raid_vibration_until = None
+                            self._set_output("Off (raid over)")
                             outcome_label = RAID_OUTCOME_LABELS[self.raid_end_outcome]
                             self.set_raid_status(
-                                f"Raid status: {outcome_label} ({RAID_VIBRATION_SECONDS:g}-second "
-                                "vibration complete); waiting for gameplay"
+                                f"Raid status: {outcome_label} "
+                                f"({self.raid_seconds_state:g}-second vibration "
+                                "complete); waiting for gameplay"
                             )
                         await asyncio.sleep(0.1)
                         continue
@@ -1822,17 +2138,18 @@ class TarkBuzzGUI:
                     # raid-end branch above starts the buzz once it ends.
                     testing = self.testing_vibration
                     if self.raid_vibration_state.get(outcome):
-                        self.raid_vibration_until = now + RAID_VIBRATION_SECONDS
+                        self.raid_vibration_until = now + self.raid_seconds_state
                         if not testing:
-                            await self.set_all_devices(1.0, active=active)
+                            await self._raid_buzz(in_front, active)
                         status = (
-                            f"Raid status: {outcome_label} "
-                            f"(maximum vibration for up to {RAID_VIBRATION_SECONDS:g} seconds)"
+                            f"Raid status: {outcome_label} (vibration for up to "
+                            f"{self.raid_seconds_state:g} seconds)"
                         )
                     else:
                         self.raid_vibration_until = None
                         if not testing:
                             await self.set_all_devices(0.0, active=active)
+                        self._set_output("Off (raid over)")
                         status = (
                             f"Raid status: {outcome_label}; vibration disabled, "
                             "waiting for gameplay"
@@ -1843,7 +2160,7 @@ class TarkBuzzGUI:
                     continue
 
                 if colors is None:
-                    colors = await self.sample_limbs()
+                    colors, figure = await self.sample_limbs()
 
                 limb_levels = self.enabled_limb_levels(colors)
                 if limb_levels != last_logged_levels:
@@ -1852,6 +2169,7 @@ class TarkBuzzGUI:
                     log.debug("Limb levels: %s", limb_levels)
 
                 if not self.devices:
+                    self._set_output("No device that can vibrate")
                     await asyncio.sleep(0.5)
                     continue
 
@@ -1860,19 +2178,27 @@ class TarkBuzzGUI:
                     await asyncio.sleep(0.1)
                     continue
 
-                if self.pause_in_inventory_state and inventory_status == "In inventory":
+                pause = self._pause_reason(inventory_status, in_front, figure)
+                if pause:
                     await self.set_all_devices(0.0, active=active)
+                    self._set_output(f"Paused ({pause})")
                 elif self.dynamic_buzz_state:
                     pattern = tarkbuzz.calculate_dynamic_buzz_pattern(
                         self.damaged_limb_levels(colors)
                     )
                     if pattern:
+                        peak = min(pattern[0][0], self.max_level_state)
+                        self._set_output(f"Pulsing at {peak:.2f}")
                         await self.play_pattern(pattern, active)
                         continue
                     await self.set_all_devices(0.0, active=active)
+                    self._set_output("Off (no damage)")
                 else:
-                    await self.set_all_devices(
-                        max(limb_levels.values(), default=0.0), active=active,
+                    level = max(limb_levels.values(), default=0.0)
+                    await self.set_all_devices(level, active=active)
+                    level = min(level, self.max_level_state)
+                    self._set_output(
+                        f"Vibrating at {level:.2f}" if level > 0 else "Off (no damage)"
                     )
 
                 await asyncio.sleep(0.1)
@@ -1880,6 +2206,16 @@ class TarkBuzzGUI:
             except Exception as e:
                 log.warning("Monitor loop error: %s", e)
                 await asyncio.sleep(1)
+
+    async def _raid_buzz(self, in_front, active):
+        """Send the raid outcome buzz, or 0 while the game isn't in front."""
+        if in_front:
+            await self.set_all_devices(self.raid_level_state, active=active)
+            level = min(self.raid_level_state, self.max_level_state)
+            self._set_output(f"Raid outcome buzz at {level:.2f}")
+        else:
+            await self.set_all_devices(0.0, active=active)
+            self._set_output("Paused (game isn't in front)")
 
     def test_vibration(self):
         """Vibrate for a few seconds at what the ticked limbs currently give.
@@ -1889,7 +2225,9 @@ class TarkBuzzGUI:
         test stops early if detection stops or the client disconnects.
         """
         if not self.devices:
-            self._apply_status("No devices connected. Connect a device first.", error=True)
+            self._apply_status(
+                "No device that can vibrate is connected. Connect one first.", error=True
+            )
             return
         if not self.monitoring:
             self._apply_status(
@@ -1910,7 +2248,7 @@ class TarkBuzzGUI:
                 return self.client is client and self._monitor_active(generation)
 
             try:
-                colors = await self.sample_limbs()
+                colors, _ = await self.sample_limbs()
                 limb_levels = self.enabled_limb_levels(colors)
                 log.debug("Test vibration: colours %s, levels %s", colors, limb_levels)
 
@@ -1924,7 +2262,7 @@ class TarkBuzzGUI:
                     else:
                         message = "Test: no damage detected, so dynamic buzzing has nothing to play."
                 else:
-                    level = max(limb_levels.values(), default=0.0)
+                    level = min(max(limb_levels.values(), default=0.0), self.max_level_state)
                     await self.set_all_devices(level, force=True, active=active)
                     end = time.monotonic() + TEST_VIBRATION_SECONDS
                     while active() and time.monotonic() < end:
@@ -1950,6 +2288,8 @@ class TarkBuzzGUI:
     # ------------------------------------------------------------------
 
     def on_quit(self):
+        if self.panic_hotkey is not None:
+            self.panic_hotkey.stop()
         self._close_calibration()
         self._hide_overlay()
         self._save_settings_now()
@@ -2011,6 +2351,7 @@ def main():
     except tk.TclError as e:
         log.warning("Could not load the window icon: %s", e)
     app = TarkBuzzGUI(root)
+    app.start_panic_hotkey()
     root.protocol("WM_DELETE_WINDOW", app.on_quit)
     root.mainloop()
 

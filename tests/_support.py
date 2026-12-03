@@ -22,13 +22,27 @@ class DeviceOutputCommand:
 
 
 class FakeDevice:
-    """Records every vibration level it is sent."""
+    """Records every vibration level it is sent.
 
-    def __init__(self, name="Fake device"):
+    Like a real Buttplug device, one without a vibrator (vibrates=False)
+    raises on a VIBRATE command. failing=True makes every command fail, as
+    when a device drops out mid-command.
+    """
+
+    def __init__(self, name="Fake device", vibrates=True, failing=False):
         self.name = name
+        self.vibrates = vibrates
+        self.failing = failing
         self.levels = []
 
+    def has_output(self, output_type):
+        return self.vibrates and output_type == "vibrate"
+
     async def run_output(self, command):
+        if not self.has_output(command.output_type):
+            raise RuntimeError(f"{self.name} has no {command.output_type} features")
+        if self.failing:
+            raise ConnectionError(f"{self.name} stopped responding")
         self.levels.append(command.level)
 
 

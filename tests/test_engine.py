@@ -785,5 +785,80 @@ class OtherResolutionScreenTests(unittest.TestCase):
             )
 
 
+class GameWindowTests(unittest.TestCase):
+    def test_game_process_counts_whatever_the_title(self):
+        self.assertTrue(tb.is_game_window("", "EscapeFromTarkov.exe"))
+
+    def test_other_process_does_not_count_even_with_the_game_in_its_title(self):
+        self.assertFalse(tb.is_game_window("Escape from Tarkov wiki - Browser", "browser.exe"))
+        self.assertFalse(tb.is_game_window("TarkBuzz", "TarkBuzz.exe"))
+
+    def test_title_is_used_when_the_process_name_is_hidden(self):
+        self.assertTrue(tb.is_game_window("EscapeFromTarkov", None))
+        self.assertTrue(tb.is_game_window("Escape From Tarkov", None))
+        self.assertFalse(tb.is_game_window("Notepad", None))
+        self.assertFalse(tb.is_game_window(None, None))
+
+    def test_foreground_check_runs(self):
+        # On a test machine the game isn't in front; the call must work.
+        self.assertIn(tb.game_in_foreground(), (True, False))
+
+
+class FigureStateTests(unittest.TestCase):
+    """Detector.figure_state(): steady figure for raid start, hidden time."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.visible = True
+        self.colours = {limb: "red" for limb in tb.LIMB_KEYS}
+        patches = [
+            mock.patch.object(tb.time, "monotonic", lambda: self.now),
+            mock.patch.object(
+                tb,
+                "classify_health_figure",
+                lambda frame, mask, previous=None: (
+                    (True, dict(self.colours)) if self.visible else (False, {})
+                ),
+            ),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.detector = tb.Detector(_support.FakeCapture())
+
+    def sample(self, seconds):
+        """Sample every half second for this many seconds."""
+        for _ in range(int(seconds / tb.LIMB_SAMPLE_INTERVAL)):
+            self.detector.get_all_limb_colors()
+            self.now += tb.LIMB_SAMPLE_INTERVAL
+
+    def test_steady_after_the_figure_has_been_shown_long_enough(self):
+        self.sample(1.0)
+        self.assertFalse(self.detector.figure_state()["steady"])
+        self.sample(tb.RAID_START_STEADY_SECONDS)
+        self.assertTrue(self.detector.figure_state()["steady"])
+
+    def test_not_steady_while_a_limb_has_no_colour(self):
+        self.colours["head"] = None
+        self.sample(tb.RAID_START_STEADY_SECONDS + 1)
+        self.assertFalse(self.detector.figure_state()["steady"])
+
+    def test_hiding_resets_steady_and_counts_hidden_time(self):
+        self.sample(tb.RAID_START_STEADY_SECONDS + 1)
+        self.visible = False
+        self.sample(5.0)
+        state = self.detector.figure_state()
+        self.assertFalse(state["steady"])
+        self.assertAlmostEqual(state["hidden_for"], 5.0, delta=tb.LIMB_SAMPLE_INTERVAL)
+        self.visible = True
+        self.sample(1.0)
+        self.assertEqual(self.detector.figure_state(), {"steady": False, "hidden_for": 0.0})
+
+    def test_reset_forgets_the_figure(self):
+        self.sample(tb.RAID_START_STEADY_SECONDS + 1)
+        self.detector.reset()
+        self.assertEqual(self.detector.figure_state(), {"steady": False, "hidden_for": 0.0})
+
+
 if __name__ == "__main__":
     unittest.main()

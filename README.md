@@ -49,6 +49,8 @@ TarkBuzz is a work in progress. Bug reports and feedback are welcome in [Issues]
 4. Open TarkBuzz, pick your **Game monitor** and click **Connect**.
 5. Load into a raid. It starts buzzing when you get hurt.
 
+**Panic stop:** press **Ctrl+Alt+End** at any time, even in game, to stop all vibration at once.
+
 The full walkthrough is in [Getting started](#getting-started).
 
 ## Features
@@ -57,7 +59,9 @@ The full walkthrough is in [Getting started](#getting-started).
 - **Your levels, your way.** Set how strongly each colour vibrates; the worst limb you track wins. Untick limbs you don't care about.
 - **Dynamic Buzzing.** Optional pulse patterns that get faster the more limbs are hurt.
 - **Pause While In Inventory.** Optional break from vibration while your inventory is open.
-- **Raid outcome buzz.** Up to 60 seconds at maximum when you survive, die or run through. You pick which ones.
+- **Pause When Game Isn't In Front.** Stops vibrating when you alt-tab away, and after the health figure has been gone for 20 seconds.
+- **Panic stop and a Max level.** Ctrl+Alt+End stops everything from anywhere, and the **Max** slider caps every buzz.
+- **Raid outcome buzz.** A buzz at the level and length you choose (up to 60 seconds at full strength by default) when you survive, die or run through. You pick which ones.
 - **Reliable in any light.** Works over dark rooms, bright sky and the death screen without false readings, and holds your last colours while the health figure is hidden.
 - **Works on any screen size.** Scales to your resolution and Windows display scaling, with calibration if you need it.
 - **Reconnects on its own** if Intiface closes or the connection drops.
@@ -85,7 +89,7 @@ In the game's settings, set **Health Condition** to:
 2. **Start Intiface Central** and click its **Start Server** button.
 3. **Open TarkBuzz** and choose the screen the game runs on under **Game monitor**.
 4. **Click Connect.** TarkBuzz connects to Intiface (`ws://localhost:12345` by default), lists your devices and starts detection. No device listed? Click **Scan for Devices**.
-5. **Load into a raid.** Vibration begins once TarkBuzz has seen your health figure at full health (all limbs green), so menus and loading screens never set it off.
+5. **Load into a raid.** Vibration begins once TarkBuzz has seen your health figure on screen for a few seconds (at once if every limb is green), so menus and loading screens never set it off. It works when you start a raid already hurt, too.
 6. **First time?** Click **Show Detection Areas** in game and check that the outlines sit on the health figure. If they don't, see [Other screen sizes](#other-screen-sizes).
 
 > [!TIP]
@@ -113,7 +117,7 @@ The two pills at the top right show, at a glance:
 | **Disconnect** | Stops all vibration and detection, then disconnects. |
 | **Scan for Devices** | Asks Intiface to look for devices for 10 seconds. |
 | **Game monitor** | The screen the game is on. Changing it while detection runs restarts detection on the new screen. |
-| **Devices** | The devices Intiface has connected. Every listed device vibrates. |
+| **Devices** | The devices Intiface has connected. Every device that can vibrate is used; any that can't (such as a stroker) are marked and left alone. |
 
 ### Limbs
 
@@ -142,7 +146,9 @@ One slider per colour, from 0 (off) to 1 (maximum). Vibration follows the worst 
 | Red | Badly damaged | 0.75 |
 | Black | Destroyed | 1.00 |
 
-**Reset to defaults** puts them back.
+The **Max** slider below them caps every buzz TarkBuzz sends: damage, pulses, the raid outcome buzz and Test Vibration. It is 1.00 (no cap) by default.
+
+**Reset to defaults** puts the colour sliders back.
 
 ### Options
 
@@ -150,7 +156,8 @@ One slider per colour, from 0 (off) to 1 (maximum). Vibration follows the worst 
 | --- | --- | --- |
 | **Dynamic Buzzing** | Pulses instead of a steady buzz. Pulses run at your worst damaged limb's level and get faster with more damaged limbs. Healthy (green) limbs never pulse. | Off |
 | **Pause While In Inventory** | Stops vibration while your inventory is open. | On |
-| **Raid outcome buzz** | Up to 60 seconds at maximum when a raid ends as **Death / KIA**, **Survived** or **Run Through**. Tick the ones you want. It stops early as soon as you are back in a raid. | Survived only |
+| **Pause When Game Isn't In Front** | Stops vibration while another window (including TarkBuzz itself) is in front of the game, such as after alt-tab. | On |
+| **Raid outcome buzz** | Buzzes when a raid ends as **Death / KIA**, **Survived** or **Run Through**; tick the ones you want. **Level** sets how strong and **For up to** how long (5 to 300 seconds). It stops early as soon as you are back in a raid. | Survived only, 1.00 for 60 s |
 
 ### Raid and Inventory
 
@@ -158,14 +165,15 @@ The panel above the buttons shows what detection is doing right now:
 
 | Line | Examples |
 | --- | --- |
-| **Raid** | *Detection not running*, *Waiting for raid start* (TarkBuzz hasn't seen all limbs green yet), *In raid; monitoring*, *Survived (maximum vibration for up to 60 seconds)*. |
+| **Raid** | *Detection not running*, *Waiting for raid start* (TarkBuzz hasn't seen the health figure yet), *In raid; monitoring*, *Survived (vibration for up to 60 seconds)*. |
 | **Inventory** | *Checking*, *In inventory*, *Not in inventory*. |
+| **Output** | What is being sent: *Vibrating at 0.75*, *Pulsing at 0.75*, *Off (no damage)*, *Paused (game isn't in front)*, *Paused (inventory open)*, *Raid outcome buzz at 1.00*, *No device that can vibrate*. |
 
 ### Buttons
 
 | Button | What it does |
 | --- | --- |
-| **Start / Stop Detection** | Starts or stops reading the screen. Works without a device. Stop also stops all vibration but stays connected. |
+| **Start / Stop Detection** | Starts or stops reading the screen. Works without a device. Stop also stops all vibration but stays connected. **Ctrl+Alt+End** does the same from anywhere. |
 | **Test Vibration (3 s)** | Plays what your tracked limbs would give right now, for 3 seconds (one pulse pattern with Dynamic Buzzing on). Needs a device and detection running. |
 | **Show / Hide Detection Areas** | Draws exactly where TarkBuzz reads, on top of the game: the outline of each limb, the inventory tabs and the raid outcome badge. Clicks pass through to the game. |
 | **Calibrate...** | Moves or resizes those areas if they don't line up (see [Other screen sizes](#other-screen-sizes)). |
@@ -180,7 +188,7 @@ The health figure in the top-left corner is a glowing outline whose colour shows
 - **Colour** comes from the outline's hue, which follows limb health whatever is behind it. Lightly damaged limbs show green until they are clearly yellow, so a limb sitting between two colours doesn't flicker.
 - **Black (destroyed)** means the limb's outline is much darker than the rest of the figure, so a dark scene doesn't count as black.
 - **Changes are confirmed** over two readings (about a second), so one odd frame never sets off a buzz.
-- **Hidden figure.** When the figure isn't on screen (inventory, menus, loading, death screen, or the game minimised), TarkBuzz keeps the last colours instead of guessing. Use **Stop Detection** if you alt-tab away and want it quiet.
+- **Hidden figure.** When the figure isn't on screen (inventory, menus, loading, death screen, or the game minimised), TarkBuzz keeps the last colours instead of guessing. Outside the inventory, damage vibration stops once the figure has been gone for 20 seconds.
 - **Inventory** is recognised from the tab bar at the top of the screen, and only while the health figure is hidden.
 - **Raid outcome** is recognised from the badge on the raid results screen.
 
@@ -218,7 +226,8 @@ Pair it in Intiface Central first, then click **Scan for Devices** in TarkBuzz.
 <summary><b>Nothing vibrates in raid</b></summary>
 
 - Check the **Detected** column. If it says **Not running**, click **Start Detection** (or **Connect**).
-- Check the **Raid** line. If it says *Waiting for raid start*, TarkBuzz hasn't seen all limbs green yet: heal up or start a new raid.
+- Check the **Raid** line. If it says *Waiting for raid start*, TarkBuzz hasn't seen the health figure yet: check the game settings below and **Show Detection Areas**.
+- Check the **Output** line: it says why nothing is sent, such as *Paused (game isn't in front)*.
 - Green is 0 by default, so a healthy character doesn't vibrate. Use **Test Vibration** to check your device.
 - Check the limbs you care about are ticked under **Track**.
 - With **Pause While In Inventory** on, vibration stops while the inventory is open.
@@ -235,7 +244,7 @@ Pair it in Intiface Central first, then click **Scan for Devices** in TarkBuzz.
 <details>
 <summary><b>It keeps vibrating after I alt-tab</b></summary>
 
-When the figure isn't visible TarkBuzz holds your last damage level. Click **Stop Detection** while you are away, and **Start Detection** when you are back.
+With **Pause When Game Isn't In Front** on (the default), vibration stops as soon as another window is in front of the game. If it doesn't, check that the option is ticked, and use **Ctrl+Alt+End** to stop everything at once.
 </details>
 
 <details>
@@ -317,3 +326,7 @@ python tools/replay_samples.py samples\<folder> --raw --sheet sheet.png
 | `tools/` | The recorder and replay tools. |
 | `tests/` | Unit tests and recorded fixtures. |
 | `docs/` | Images for this README. |
+
+## License
+
+TarkBuzz is released under the [MIT License](LICENSE).

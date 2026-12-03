@@ -103,6 +103,10 @@ HUE_DEAD_ZONE = 4
 UNKNOWN_HOLD_SAMPLES = 8
 COLOUR_CHANGE_SAMPLES = 2
 LIMB_SAMPLE_INTERVAL = 0.5
+# A raid counts as started once the health figure has been on screen, with
+# every limb read, for this long. Menus and loading screens never show the
+# figure, so this also starts monitoring for a raid begun while injured.
+RAID_START_STEADY_SECONDS = 3.0
 INVENTORY_TAB_REGIONS = {
     "OVERALL": (455, 5, 685, 58),
     "GEAR": (685, 5, 950, 58),
@@ -251,6 +255,90 @@ def get_primary_resolution():
         ctypes.windll.user32.GetSystemMetrics(0),
         ctypes.windll.user32.GetSystemMetrics(1),
     )
+
+
+# ---------------------------------------------------------------------------
+# Is the game the window in front?
+# ---------------------------------------------------------------------------
+
+GAME_PROCESS_NAMES = frozenset(("escapefromtarkov.exe",))
+GAME_WINDOW_TITLE = "escapefromtarkov"  # compared without spaces or case
+
+
+def is_game_window(title, process_name):
+    """True when a window with this title and process (exe file name, or
+    None when Windows won't say) belongs to Escape from Tarkov."""
+    if process_name:
+        return process_name.lower() in GAME_PROCESS_NAMES
+    return GAME_WINDOW_TITLE in (title or "").replace(" ", "").lower()
+
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True) if os.name == "nt" else None
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if os.name == "nt" else None
+if _user32 is not None:
+    from ctypes import wintypes
+
+    _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD),
+    ]
+    _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_process_names = {}  # pid -> exe file name, or None when it can't be read
+
+
+def _process_name(pid):
+    if pid in _process_names:
+        return _process_names[pid]
+    name = None
+    handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if handle:
+        try:
+            size = wintypes.DWORD(1024)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if _kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                name = os.path.basename(buffer.value)
+        finally:
+            _kernel32.CloseHandle(handle)
+    if len(_process_names) > 256:
+        _process_names.clear()
+    _process_names[pid] = name
+    return name
+
+
+def game_in_foreground():
+    """True when Escape from Tarkov is the window in front.
+
+    Also True when Windows can't say (no foreground window, such as
+    mid-alt-tab, or an error), so a failed check never silences the toy.
+    The game's process name is used when Windows gives it; anti-cheat can
+    refuse that, and then the window title is used instead.
+    """
+    if _user32 is None:
+        return True
+    try:
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return True
+        length = _user32.GetWindowTextLengthW(hwnd)
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(hwnd, buffer, length + 1)
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return is_game_window(buffer.value, _process_name(pid.value))
+    except Exception as e:
+        log.debug("Could not read the foreground window: %s", e)
+        return True
 
 
 def ui_scale(actual_width, actual_height):
@@ -941,6 +1029,10 @@ class Detector:
         self._last_limb_sample_time = 0.0
         # None until the first sample; then whether the figure was on screen.
         self.health_figure_visible = None
+        # When the figure last came on screen or went off it (monotonic
+        # seconds; None while it is in the other state).
+        self._figure_visible_since = None
+        self._figure_hidden_since = None
 
     def reset_inventory_detection(self):
         self._inventory_state = _new_confirm_state()
@@ -1108,7 +1200,15 @@ class Detector:
         showing = {limb: state["last"] for limb, state in self._limb_states.items()}
         visible, colours = classify_health_figure(frame, mask, showing)
         self.health_figure_visible = visible
-        if not visible:
+        now = time.monotonic()
+        if visible:
+            self._figure_hidden_since = None
+            if self._figure_visible_since is None:
+                self._figure_visible_since = now
+        else:
+            self._figure_visible_since = None
+            if self._figure_hidden_since is None:
+                self._figure_hidden_since = now
             return
         for limb in LIMB_KEYS:
             self.update_limb_colour(limb, colours.get(limb))
@@ -1127,6 +1227,30 @@ class Detector:
             else:
                 colors[limb] = DETECTED_COLOUR_RGB.get(state["last"])
         return colors
+
+    def figure_state(self):
+        """{"steady": bool, "hidden_for": seconds} for the health figure.
+
+        steady: the figure has been on screen for RAID_START_STEADY_SECONDS
+        and every limb has a confirmed colour (whatever it is).
+        hidden_for: how long the figure has been off screen (0 while shown).
+        Based on the samples taken by get_all_limb_colors().
+        """
+        now = time.monotonic()
+        since = self._figure_visible_since
+        steady = (
+            since is not None
+            and now - since >= RAID_START_STEADY_SECONDS
+            and all(
+                self._limb_states.get(limb, {}).get("last") is not None
+                for limb in LIMB_KEYS
+            )
+        )
+        hidden_since = self._figure_hidden_since
+        return {
+            "steady": steady,
+            "hidden_for": 0.0 if hidden_since is None else now - hidden_since,
+        }
 
     def get_limb_detection_statuses(self):
         hidden = self.health_figure_visible is False

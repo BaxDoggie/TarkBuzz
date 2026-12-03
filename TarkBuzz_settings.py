@@ -7,6 +7,7 @@ stops the app from starting.
 import copy
 import json
 import logging
+import math
 import os
 import sqlite3
 
@@ -17,6 +18,11 @@ log = logging.getLogger("tarkbuzz")
 SETTINGS_VERSION = 1
 DEFAULT_SERVER_URL = "ws://localhost:12345"
 RAID_OUTCOMES = ("kia", "survived", "run_through")
+RAID_SECONDS_RANGE = (5, 300)
+# Plain on/off options, all saved at the top level of the file.
+BOOL_OPTIONS = ("dynamic_buzz", "pause_in_inventory", "pause_when_game_not_in_front")
+# Levels from 0 to 1, all saved at the top level of the file.
+LEVEL_OPTIONS = ("max_level", "raid_level")
 
 DEFAULTS = {
     "version": SETTINGS_VERSION,
@@ -25,7 +31,12 @@ DEFAULTS = {
     "limbs_enabled": {limb: True for limb in tarkbuzz.LIMB_KEYS},
     "dynamic_buzz": False,
     "pause_in_inventory": True,
+    "pause_when_game_not_in_front": True,
+    # Every command sent to a device is capped at this level.
+    "max_level": 1.0,
     "raid_vibration": {"kia": False, "survived": True, "run_through": False},
+    "raid_level": 1.0,
+    "raid_seconds": 60,
     # Windows display name (such as \\.\DISPLAY2), or None for the primary.
     "monitor": None,
     # {"1920x1080": {"health": {"dx": 0, "dy": 0, "scale": 1.0}, ...}}
@@ -57,6 +68,14 @@ def _bool_map(saved, default):
             if isinstance(saved.get(key), bool):
                 result[key] = saved[key]
     return result
+
+
+def _is_finite_number(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _clean_calibration(saved):
@@ -103,9 +122,15 @@ def clean(saved):
     settings["raid_vibration"] = _bool_map(
         saved.get("raid_vibration"), settings["raid_vibration"]
     )
-    for key in ("dynamic_buzz", "pause_in_inventory"):
+    for key in BOOL_OPTIONS:
         if isinstance(saved.get(key), bool):
             settings[key] = saved[key]
+    for key in LEVEL_OPTIONS:
+        if _is_finite_number(saved.get(key)):
+            settings[key] = min(1.0, max(0.0, float(saved[key])))
+    if _is_finite_number(saved.get("raid_seconds")):
+        low, high = RAID_SECONDS_RANGE
+        settings["raid_seconds"] = int(min(high, max(low, round(saved["raid_seconds"]))))
 
     if isinstance(saved.get("monitor"), str):
         settings["monitor"] = saved["monitor"]

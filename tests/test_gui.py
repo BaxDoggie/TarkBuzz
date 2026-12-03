@@ -28,6 +28,9 @@ class GuiTestCase(unittest.TestCase):
             "outcome": None,
             "inventory": "Not in inventory",
             "delay": 0.02,
+            "foreground": True,
+            "steady": False,
+            "hidden_for": 0.0,
         }
         self.detect_threads = set()
         self.off_main_tk_writes = []
@@ -65,6 +68,12 @@ class GuiTestCase(unittest.TestCase):
             mock.patch.object(self.detector, "get_raid_outcome", lambda: self.phase["outcome"]),
             mock.patch.object(self.detector, "reset_raid_outcome_detection", lambda: None),
             mock.patch.object(self.detector, "reset", lambda: None),
+            mock.patch.object(
+                self.detector,
+                "figure_state",
+                lambda: {"steady": self.phase["steady"], "hidden_for": self.phase["hidden_for"]},
+            ),
+            mock.patch.object(tb, "game_in_foreground", lambda: self.phase["foreground"]),
         ]
         for patch in patches:
             patch.start()
@@ -570,6 +579,35 @@ class SettingsTests(GuiTestCase):
         self.assertTrue(saved["raid_vibration"]["kia"])
         self.assertEqual(saved["server_url"], "ws://127.0.0.1:9999")
 
+    def test_new_options_are_saved_and_restored(self):
+        self.app.max_level_var.set(0.6)
+        self.app.raid_level_var.set(0.3)
+        self.app.raid_seconds_var.set("20")
+        self.app.pause_when_not_in_front.set(False)
+        saved = self.saved()
+        self.assertEqual(saved["max_level"], 0.6)
+        self.assertEqual(saved["raid_level"], 0.3)
+        self.assertEqual(saved["raid_seconds"], 20)
+        self.assertFalse(saved["pause_when_game_not_in_front"])
+        app = self.make_app()
+        self.addCleanup(app.loop.call_soon_threadsafe, app.loop.stop)
+        self.assertEqual(app.max_level_state, 0.6)
+        self.assertEqual(app.raid_level_state, 0.3)
+        self.assertEqual(app.raid_seconds_state, 20)
+        self.assertFalse(app.pause_when_not_in_front_state)
+
+    def test_bad_new_option_values_are_cleaned(self):
+        cleaned = settings_store.clean({
+            "max_level": 7,
+            "raid_level": float("nan"),
+            "raid_seconds": 1,
+            "pause_when_game_not_in_front": "no",
+        })
+        self.assertEqual(cleaned["max_level"], 1.0)
+        self.assertEqual(cleaned["raid_level"], 1.0)
+        self.assertEqual(cleaned["raid_seconds"], 5)
+        self.assertTrue(cleaned["pause_when_game_not_in_front"])
+
     def test_saved_settings_are_restored_on_start(self):
         self.app.level_vars["red_limb"].set(0.9)
         self.app.limb_enabled["left_arm"].set(False)
@@ -745,6 +783,258 @@ class OverlayAndCalibrationTests(GuiTestCase):
             self.open_calibration()
         self.assertTrue(threads)
         self.assertTrue(all(name.startswith("detection") for name in threads), threads)
+
+class DeviceOutputTests(GuiTestCase):
+    def use_devices(self, *devices):
+        _support.FakeClient.devices = dict(enumerate(devices))
+
+    def test_device_that_cannot_vibrate_is_skipped(self):
+        stroker = _support.FakeDevice("Stroker", vibrates=False)
+        self.use_devices(stroker, self.device)
+        self.run_ui(
+            {0: self.app.connect_client, 10: self.set_phase(colors=RED)},
+            ticks=18,
+        )
+        self.assertEqual(self.device.levels, [0.0, 0.75])
+        self.assertEqual(stroker.levels, [])
+        self.assertEqual(
+            self.app.devices_list.get(0, tk.END),
+            ("Stroker (can't vibrate, ignored)", "Fake device"),
+        )
+        self.assertEqual(self.app.connection_var.get(), "Connected: 2 devices")
+
+    def test_failing_device_does_not_block_the_others(self):
+        broken = _support.FakeDevice("Broken", failing=True)
+        self.use_devices(broken, self.device)
+        self.run_ui(
+            {0: self.app.connect_client, 10: self.set_phase(colors=RED)},
+            ticks=18,
+        )
+        self.assertEqual(self.device.levels, [0.0, 0.75])
+        self.assertTrue(self.app.monitoring)
+
+    def test_max_level_caps_every_command(self):
+        self.app.max_level_var.set(0.5)
+        self.app.raid_vibration_enabled["kia"].set(True)
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                18: self.set_phase(outcome="kia"),
+            },
+            ticks=26,
+        )
+        self.assertEqual(max(self.device.levels), 0.5, self.device.levels)
+        self.assertEqual(self.device.levels[:2], [0.0, 0.5])
+
+    def test_test_vibration_needs_a_device_that_can_vibrate(self):
+        self.use_devices(_support.FakeDevice("Stroker", vibrates=False))
+        self.run_ui({0: self.app.connect_client, 5: self.app.test_vibration}, ticks=7)
+        self.assertIn("No device that can vibrate", self.status())
+        self.assertFalse(self.app.testing_vibration)
+
+    def test_output_line_shows_what_is_sent(self):
+        seen = []
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                16: lambda: seen.append(self.app.output_status_var.get()),
+                17: self.app.toggle_detection,
+                20: lambda: seen.append(self.app.output_status_var.get()),
+            },
+            ticks=21,
+        )
+        self.assertEqual(seen, ["Output: Vibrating at 0.75", "Output: Off"])
+
+
+class PauseTests(GuiTestCase):
+    def test_pauses_when_game_is_not_in_front(self):
+        seen = []
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                18: self.set_phase(foreground=False),
+                24: lambda: seen.append(self.app.output_status_var.get()),
+                26: self.set_phase(foreground=True),
+            },
+            ticks=34,
+        )
+        self.assertEqual(self.device.levels, [0.0, 0.75, 0.0, 0.75])
+        self.assertEqual(seen, ["Output: Paused (game isn't in front)"])
+
+    def test_game_in_front_option_off_keeps_vibrating(self):
+        self.app.pause_when_not_in_front.set(False)
+        self.phase["foreground"] = False
+        self.run_ui(
+            {0: self.app.connect_client, 10: self.set_phase(colors=RED)},
+            ticks=18,
+        )
+        self.assertEqual(self.device.levels, [0.0, 0.75])
+
+    def test_stops_once_figure_is_hidden_too_long(self):
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                18: self.set_phase(hidden_for=gui.HIDDEN_HOLD_SECONDS),
+            },
+            ticks=24,
+        )
+        self.assertEqual(self.device.levels, [0.0, 0.75, 0.0])
+
+    def test_hidden_figure_in_inventory_keeps_vibrating_when_not_paused(self):
+        self.app.pause_in_inventory.set(False)
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                18: self.set_phase(
+                    inventory="In inventory", hidden_for=gui.HIDDEN_HOLD_SECONDS
+                ),
+            },
+            ticks=24,
+        )
+        self.assertEqual(self.device.levels, [0.0, 0.75])
+
+    def test_raid_buzz_pauses_when_game_is_not_in_front(self):
+        self.app.raid_vibration_enabled["kia"].set(True)
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                16: self.set_phase(foreground=False),
+                18: self.set_phase(outcome="kia"),
+            },
+            ticks=26,
+        )
+        self.assertNotIn(1.0, self.device.levels)
+        self.assertEqual(self.device.levels[-1], 0.0)
+
+
+class RaidStartTests(GuiTestCase):
+    def test_raid_started_while_injured_is_monitored(self):
+        self.phase["colors"] = RED
+        sent_before = []
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                6: lambda: sent_before.append(list(self.device.levels)),
+                7: self.set_phase(steady=True),
+            },
+            ticks=14,
+        )
+        self.assertEqual(sent_before, [[]])
+        self.assertEqual(self.device.levels, [0.75])
+        self.assertIn("Raid status: in raid; monitoring", self.statuses)
+
+    def test_raid_outcome_ends_once_figure_is_steady_again(self):
+        self.app.raid_vibration_enabled["kia"].set(True)
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                16: self.set_phase(outcome="kia"),
+                24: self.set_phase(outcome=None, steady=True),
+            },
+            ticks=32,
+        )
+        self.assertEqual(self.statuses[-1], "Raid status: monitoring")
+        self.assertEqual(self.device.levels[-2:], [0.0, 0.75], self.device.levels)
+
+    def test_raid_buzz_uses_its_level_and_length(self):
+        self.app.raid_vibration_enabled["kia"].set(True)
+        self.app.raid_level_var.set(0.4)
+        self.app.raid_seconds_var.set("5")
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                16: self.set_phase(outcome="kia"),
+            },
+            ticks=24,
+        )
+        self.assertEqual(self.app.raid_seconds_state, 5)
+        self.assertIn(0.4, self.device.levels)
+        self.assertNotIn(1.0, self.device.levels)
+        self.assertIn(
+            "Raid status: killed in action (vibration for up to 5 seconds)", self.statuses
+        )
+
+    def test_raid_seconds_box_ignores_half_typed_text(self):
+        self.app.raid_seconds_var.set("")
+        self.assertEqual(self.app.raid_seconds_state, 60)
+        self.app.raid_seconds_var.set("9999")
+        self.assertEqual(self.app.raid_seconds_state, 300)
+
+
+class PanicTests(GuiTestCase):
+    def test_panic_stops_vibration_and_detection_but_stays_connected(self):
+        self.run_ui(
+            {
+                0: self.app.connect_client,
+                10: self.set_phase(colors=RED),
+                16: self.app.panic_stop,
+            },
+            ticks=22,
+        )
+        self.assertEqual(self.device.levels[-1], 0.0)
+        self.assertFalse(self.app.monitoring)
+        self.assertIsNotNone(self.app.client)
+        self.assertIn("Panic stop", self.status())
+        self.assertEqual(self.app.detection_button.cget("text"), "Start Detection")
+
+    def test_hotkey_taken_by_another_program_is_reported(self):
+        class TakenHotkey:
+            def __init__(self, *args):
+                pass
+
+            def start(self):
+                return False
+
+            def stop(self):
+                pass
+
+        with mock.patch.object(gui, "GlobalHotkey", TakenHotkey):
+            self.app.start_panic_hotkey()
+        self.assertIn("is taken by another program", self.status())
+
+    def test_hotkey_press_runs_panic_stop_on_the_ui_thread(self):
+        captured = {}
+
+        class RecordingHotkey:
+            def __init__(self, modifiers, key, callback):
+                captured["keys"] = (modifiers, key)
+                captured["callback"] = callback
+
+            def start(self):
+                return True
+
+        with mock.patch.object(gui, "GlobalHotkey", RecordingHotkey):
+            self.app.start_panic_hotkey()
+        self.assertEqual(captured["keys"], gui.PANIC_HOTKEY)
+        pressed = threading.Thread(target=captured["callback"])
+        self.run_ui(
+            {0: self.app.toggle_detection, 5: pressed.start},
+            ticks=10,
+        )
+        self.assertFalse(self.app.monitoring)
+        self.assertIn("Panic stop", self.status())
+
+
+class BusyDetectionThreadTests(GuiTestCase):
+    def test_overlay_and_calibration_survive_a_busy_detection_thread(self):
+        self.app.detection_overlay = mock.Mock()
+        self.app.overlay_canvas = tk.Canvas(self.root)
+        with mock.patch.object(gui, "DETECT_NOW_TIMEOUT_SECONDS", 0.1):
+            self.app.detection_executor.submit(time.sleep, 0.6)
+            self.app._redraw_overlay()  # must not raise
+            self.assertIn("not responding", self.status())
+            with mock.patch.object(self.app, "_show_overlay", lambda: None):
+                self.app.open_calibration()
+        self.assertIsNone(self.app.calibration_window)
+
 
 class MonitorChoiceTests(GuiTestCase):
     def test_missing_saved_monitor_falls_back_to_primary(self):
