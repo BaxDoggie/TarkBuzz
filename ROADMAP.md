@@ -50,7 +50,8 @@ shows what is being sent and why it is paused, and the log
 - [ ] Main menu, hideout menus, loading and the queue screen never start monitoring.
 - [ ] After death or extract, the outcome buzz runs, then ends when the next raid loads.
 - [ ] Gradient: a slightly hurt limb buzzes gently (about 0.1 with default levels) and gets stronger as it turns yellow, then red.
-- [x] Show Detection Areas lines up on the health figure at 3440x1440 (4 Dec). Turn it off while playing: TarkBuzz reads its own outlines.
+- [x] Show Detection Areas lines up on the health figure at 3440x1440 (4 Dec).
+- [ ] With Show Detection Areas on in a raid, every limb still reads correctly (the overlay is now hidden from capture; before, the left arm read Unknown).
 
 **Pauses (issue 3)**
 - [ ] Alt-tab out mid-raid while hurt: Output says *Paused (game isn't in front)*. Vibration resumes when you go back.

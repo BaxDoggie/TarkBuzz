@@ -37,6 +37,9 @@ MOD_NOREPEAT = 0x4000
 VK_END = 0x23
 PANIC_HOTKEY = (MOD_CONTROL | MOD_ALT, VK_END)
 PANIC_HOTKEY_LABEL = "Ctrl+Alt+End"
+# SetWindowDisplayAffinity: shown on screen but left out of screen captures
+# (Windows 10 2004 and later).
+WDA_EXCLUDEFROMCAPTURE = 0x11
 
 RAID_OUTCOME_LABELS = {
     "kia": "killed in action",
@@ -1158,6 +1161,13 @@ class TarkBuzzGUI:
         hwnd = user32.GetParent(overlay.winfo_id())
         styles = user32.GetWindowLongW(hwnd, -20)
         user32.SetWindowLongW(hwnd, -20, styles | 0x20 | 0x80 | 0x8000000)
+        # Keep the overlay out of screen captures, or detection reads its
+        # outlines instead of the game's. You still see it on screen.
+        if not user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+            log.warning(
+                "Could not hide the detection areas from screen capture; "
+                "detection may read them while they are shown."
+            )
         self.detection_overlay_button.configure(text="Hide Detection Areas")
 
     def _hide_overlay(self):

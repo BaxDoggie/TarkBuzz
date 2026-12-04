@@ -177,7 +177,7 @@ The panel above the buttons shows what detection is doing right now:
 | --- | --- |
 | **Start / Stop Detection** | Starts or stops reading the screen. Works without a device. Stop also stops all vibration but stays connected. **Ctrl+Alt+End** does the same from anywhere. |
 | **Test Vibration (3 s)** | Vibrates at your **Max** level for 3 seconds, so you can check your devices work. Needs a device and detection running. |
-| **Show / Hide Detection Areas** | Draws exactly where TarkBuzz reads, on top of the game: the outline of each limb, the inventory tabs and the raid outcome badge. Clicks pass through to the game. |
+| **Show / Hide Detection Areas** | Draws exactly where TarkBuzz reads, on top of the game: the outline of each limb, the inventory tabs and the raid outcome badge. Clicks pass through to the game, and detection ignores the drawing, so you can leave it on while you play. It won't show in screenshots or recordings either. |
 | **Calibrate...** | Moves or resizes those areas if they don't line up (see [Other screen sizes](#other-screen-sizes)). |
 | **Quit** | Stops all vibration, disconnects and closes TarkBuzz. Closing the window does the same. |
 
