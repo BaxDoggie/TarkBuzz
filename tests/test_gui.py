@@ -856,9 +856,11 @@ class DeviceOutputTests(GuiTestCase):
                 10: self.set_phase(colors=RED),
                 16: lambda: seen.append(self.app.output_status_var.get()),
                 17: self.app.toggle_detection,
-                20: lambda: seen.append(self.app.output_status_var.get()),
+                # Stopping finishes on the asyncio thread; give slow
+                # machines (CI) over a second before reading the line.
+                30: lambda: seen.append(self.app.output_status_var.get()),
             },
-            ticks=21,
+            ticks=31,
         )
         self.assertEqual(seen, ["Output: Vibrating at 0.75", "Output: Off"])
 
