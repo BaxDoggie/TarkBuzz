@@ -889,8 +889,8 @@ class TarkBuzzGUI:
         self.test_button.grid(row=0, column=1, padx=(8, 0))
         Tooltip(
             self.test_button,
-            f"Play what your tracked limbs give right now for {TEST_VIBRATION_SECONDS:g} "
-            "seconds. Needs a device and detection running.",
+            f"Vibrate at the Max level for {TEST_VIBRATION_SECONDS:g} seconds, to check "
+            "your devices. Needs a device and detection running.",
         )
         self.detection_overlay_button = ttk.Button(
             actions, text="Show Detection Areas", command=self.toggle_detection_overlay,
@@ -2218,7 +2218,7 @@ class TarkBuzzGUI:
             self._set_output("Paused (game isn't in front)")
 
     def test_vibration(self):
-        """Vibrate for a few seconds at what the ticked limbs currently give.
+        """Vibrate for a few seconds at the Max level, to check the devices.
 
         The monitor loop holds off while the test runs, so the test level is
         not overwritten, and the devices stop on their own afterwards. The
@@ -2248,27 +2248,13 @@ class TarkBuzzGUI:
                 return self.client is client and self._monitor_active(generation)
 
             try:
-                colors, _ = await self.sample_limbs()
-                limb_levels = self.enabled_limb_levels(colors)
-                log.debug("Test vibration: colours %s, levels %s", colors, limb_levels)
-
-                if self.dynamic_buzz_state:
-                    pattern = tarkbuzz.calculate_dynamic_buzz_pattern(
-                        self.damaged_limb_levels(colors)
-                    )
-                    if pattern:
-                        await self.play_pattern(pattern, active, is_test=True)
-                        message = "Test: played one dynamic buzz pattern."
-                    else:
-                        message = "Test: no damage detected, so dynamic buzzing has nothing to play."
-                else:
-                    level = min(max(limb_levels.values(), default=0.0), self.max_level_state)
-                    await self.set_all_devices(level, force=True, active=active)
-                    end = time.monotonic() + TEST_VIBRATION_SECONDS
-                    while active() and time.monotonic() < end:
-                        await asyncio.sleep(0.05)
-                    await self.set_all_devices(0.0, force=True, active=active)
-                    message = f"Test: vibrated at {level:.2f} for {TEST_VIBRATION_SECONDS:g} seconds."
+                level = self.max_level_state
+                await self.set_all_devices(level, force=True, active=active)
+                end = time.monotonic() + TEST_VIBRATION_SECONDS
+                while active() and time.monotonic() < end:
+                    await asyncio.sleep(0.05)
+                await self.set_all_devices(0.0, force=True, active=active)
+                message = f"Test: vibrated at {level:.2f} for {TEST_VIBRATION_SECONDS:g} seconds."
                 if not active():
                     # Stopping detection or disconnecting already stopped
                     # the devices.

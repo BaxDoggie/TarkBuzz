@@ -227,12 +227,22 @@ class MonitorTests(GuiTestCase):
                 },
                 ticks=32,
             )
-        # monitor: 0 then 0.75; test: 0.75 held for 1 s, then 0;
+        # monitor: 0 then 0.75; test: Max (1.0) held for 1 s, then 0;
         # monitor resumes with the now-green limbs, already at 0.
-        self.assertEqual(self.device.levels, [0.0, 0.75, 0.75, 0.0])
-        self.assertIn("vibrated at 0.75", self.status())
+        self.assertEqual(self.device.levels, [0.0, 0.75, 1.0, 0.0])
+        self.assertIn("vibrated at 1.00", self.status())
         self.assertFalse(self.app.testing_vibration)
 
+    def test_test_vibration_uses_max_even_at_full_health(self):
+        self.app.max_level_var.set(0.6)
+        self.app.dynamic_buzz_enabled.set(True)
+        with mock.patch.object(gui, "TEST_VIBRATION_SECONDS", 1):
+            self.run_ui(
+                {0: self.app.connect_client, 10: self.app.test_vibration},
+                ticks=24,
+            )
+        self.assertEqual(self.device.levels, [0.0, 0.6, 0.0])
+        self.assertIn("vibrated at 0.60", self.status())
 
     def test_test_vibration_stops_when_detection_stops(self):
         self.run_ui(
@@ -244,29 +254,9 @@ class MonitorTests(GuiTestCase):
             },
             ticks=24,
         )
-        # monitor: 0 then 0.75; test: 0.75; Stop Detection: 0. The test's
+        # monitor: 0 then 0.75; test: 1.0; Stop Detection: 0. The test's
         # 3 seconds are cut short and it sends nothing more.
-        self.assertEqual(self.device.levels, [0.0, 0.75, 0.75, 0.0])
-        self.assertFalse(self.app.testing_vibration)
-        self.assertEqual(self.status(), "Test vibration stopped early.")
-
-    def test_dynamic_test_pattern_stops_when_detection_stops(self):
-        self.app.dynamic_buzz_enabled.set(True)
-        sent_at_stop = []
-        self.run_ui(
-            {
-                0: self.app.connect_client,
-                10: self.set_phase(colors=RED),
-                16: self.app.test_vibration,
-                18: self.app.toggle_detection,
-                20: lambda: sent_at_stop.append(len(self.device.levels)),
-            },
-            ticks=40,
-        )
-        # A pattern for seven red limbs runs about 2.4 s; nothing may be
-        # sent after the stop.
-        self.assertEqual(len(self.device.levels), sent_at_stop[0], self.device.levels)
-        self.assertEqual(self.device.levels[-1], 0.0)
+        self.assertEqual(self.device.levels, [0.0, 0.75, 1.0, 0.0])
         self.assertFalse(self.app.testing_vibration)
         self.assertEqual(self.status(), "Test vibration stopped early.")
 
@@ -367,8 +357,8 @@ class RaidBuzzAndTestTests(GuiTestCase):
                 ticks=45,
             )
         levels = self.device.levels
-        # buzz at 1.0, test takes over (0.75, then 0), buzz comes back.
-        self.assertEqual(levels[-4:], [1.0, 0.75, 0.0, 1.0], levels)
+        # buzz at 1.0, test takes over (1.0, then 0), buzz comes back.
+        self.assertEqual(levels[-4:], [1.0, 1.0, 0.0, 1.0], levels)
 
     def test_raid_buzz_end_does_not_cut_test_short(self):
         self.app.raid_vibration_enabled["kia"].set(True)
@@ -385,8 +375,8 @@ class RaidBuzzAndTestTests(GuiTestCase):
                 ticks=45,
             )
         levels = self.device.levels
-        # The test's 0.75 is followed only by the test's own stop.
-        self.assertEqual(levels[-3:], [1.0, 0.75, 0.0], levels)
+        # The test's buzz is followed only by the test's own stop.
+        self.assertEqual(levels[-3:], [1.0, 1.0, 0.0], levels)
 
 
 class ConnectionTests(GuiTestCase):
