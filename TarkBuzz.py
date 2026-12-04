@@ -88,15 +88,26 @@ BLACK_MAX_RELATIVE_VALUE = 0.40
 # (inventory, menus, loading and death screens) the last colours are held.
 HUD_MIN_COLOURED_LIMBS = 2
 HUD_MIN_OUTLINE_CONTRAST = 0.15
-# Hue (OpenCV 0-180) of the outline: below RED_MAX_HUE (or above
+# Polychrome health is a smooth hue gradient (OpenCV 0-180): full health
+# measured 58-60 in game, yellow is about 30 and red 0. Vibration follows
+# that gradient (see gradient_level): GRADIENT_GREEN_HUE and above gives the
+# Green level, GRADIENT_YELLOW_HUE the Yellow level and GRADIENT_RED_HUE the
+# Red level, with straight lines in between.
+GRADIENT_GREEN_HUE = 58
+GRADIENT_YELLOW_HUE = 30
+GRADIENT_RED_HUE = 0
+# The colour name a limb shows: below RED_MAX_HUE (or above
 # RED_MIN_WRAP_HUE) is red, below YELLOW_MAX_HUE yellow (orange included),
-# and up to GREEN_MAX_HUE green. Polychrome is a smooth gradient: in game,
-# healthy limbs measured 55-60 and lightly damaged (olive) limbs 30-39, so
-# the yellow/green cut-off sits between them.
+# and up to GREEN_MAX_HUE green. The yellow/green cut-off sits halfway
+# between their gradient points; orange (10-14) stays yellow, as labelled
+# in the recordings, though its level is already close to Red.
 RED_MAX_HUE = 10
 RED_MIN_WRAP_HUE = 170
-YELLOW_MAX_HUE = 48
+YELLOW_MAX_HUE = (GRADIENT_GREEN_HUE + GRADIENT_YELLOW_HUE) // 2
 GREEN_MAX_HUE = 90
+# A limb's hue only moves once a reading is this far from it, so one-step
+# jitter in the outline doesn't change the vibration level every sample.
+HUE_STEP = 2
 # A limb already showing a colour keeps it until its hue is this far past
 # the cut-off, so a limb sitting right on a cut-off can't flicker.
 HUE_DEAD_ZONE = 4
@@ -170,15 +181,47 @@ def get_damage_level_for_color(color):
     return levels.get(tuple(color), 0.0)
 
 
-def get_vibration_for_limb(limb_name, color):
+def gradient_level(hue):
+    """Vibration level for an outline hue, following the health gradient.
+
+    Green, Yellow and Red levels sit at GRADIENT_GREEN_HUE,
+    GRADIENT_YELLOW_HUE and GRADIENT_RED_HUE; a hue in between gets a level
+    the same share of the way between the two. Hues past red (wrapping round
+    from 180) count as red.
+    """
+    green = _colour_levels["green_limb"]
+    yellow = _colour_levels["yellow_limb"]
+    red = _colour_levels["red_limb"]
+    if hue > RED_MIN_WRAP_HUE:
+        hue = GRADIENT_RED_HUE
+    if hue >= GRADIENT_GREEN_HUE:
+        return green
+    if hue >= GRADIENT_YELLOW_HUE:
+        share = (GRADIENT_GREEN_HUE - hue) / (GRADIENT_GREEN_HUE - GRADIENT_YELLOW_HUE)
+        return round(green + share * (yellow - green), 3)
+    share = min(1.0, (GRADIENT_YELLOW_HUE - hue) / (GRADIENT_YELLOW_HUE - GRADIENT_RED_HUE))
+    return round(yellow + share * (red - yellow), 3)
+
+
+def get_vibration_for_limb(limb_name, color, hue=None):
     """Return the vibration level for a CV-classified limb colour.
 
     limb_name: one of LIMB_KEYS
     color: canonical RGB tuple, or None when unknown
+    hue: the limb's outline hue, if known. A green, yellow or red limb then
+        follows the gradient (gradient_level); without it, or for a black
+        limb, the colour's own level is used.
     """
     if limb_name.lower() not in LIMB_KEYS:
         raise ValueError(f"Unknown limb: {limb_name}")
+    if hue is not None and color is not None and tuple(color) in _GRADIENT_RGB:
+        return gradient_level(hue)
     return get_damage_level_for_color(color)
+
+
+_GRADIENT_RGB = frozenset(
+    DETECTED_COLOUR_RGB[name] for name in ("green", "yellow", "red")
+)
 
 
 def calculate_dynamic_buzz_pattern(limb_levels_dict):
@@ -662,7 +705,7 @@ def outline_hue_colour(hue, previous=None):
     return colour
 
 
-def classify_health_figure(frame, mask, previous=None):
+def classify_health_figure(frame, mask, previous=None, hues=None):
     """Read each limb's outline colour from a capture of the health figure.
 
     frame: BGR capture of the health figure region.
@@ -670,6 +713,8 @@ def classify_health_figure(frame, mask, previous=None):
         limb in LIMB_KEYS order).
     previous: optional {limb: colour} each limb currently shows, for the
         dead zone at the hue cut-offs (see outline_hue_colour).
+    hues: optional dict, filled with the median outline hue of each limb
+        that was read as green, yellow or red.
 
     Returns (visible, colours). visible is False when the figure is not on
     screen (inventory, menus, loading or death screens); colours is then
@@ -726,6 +771,8 @@ def classify_health_figure(frame, mask, previous=None):
     for limb, (ratio, median_hue, median_value) in readings.items():
         if ratio >= LIMB_MIN_COLOURED_RATIO:
             colours[limb] = outline_hue_colour(median_hue, (previous or {}).get(limb))
+            if hues is not None and colours[limb] is not None:
+                hues[limb] = median_hue
         elif median_value <= BLACK_MAX_RELATIVE_VALUE * coloured_brightness:
             colours[limb] = "black"
         else:
@@ -1155,17 +1202,23 @@ class Detector:
         visible, _ = classify_health_figure(frame, mask)
         return visible
 
-    def update_limb_colour(self, limb, detected_colour):
+    def update_limb_colour(self, limb, detected_colour, hue=None):
         """Debounce one sample for a limb.
 
         detected_colour: green, yellow, red, black, or None when the limb was
         on screen but could not be read. A new colour needs
         COLOUR_CHANGE_SAMPLES matching samples, and the last colour is held
         for UNKNOWN_HOLD_SAMPLES unreadable samples.
+        hue: the sample's outline hue (None for black). The limb's hue follows
+        the samples that agree with the colour it shows, moving only once a
+        reading is HUE_STEP away, so the level never runs ahead of the colour.
         """
         state = self._limb_states.setdefault(
             limb,
-            {"last": None, "unknown_samples": 0, "pending": None, "pending_samples": 0},
+            {
+                "last": None, "unknown_samples": 0, "pending": None,
+                "pending_samples": 0, "hue": None,
+            },
         )
         if detected_colour is None:
             state["unknown_samples"] += 1
@@ -1175,6 +1228,8 @@ class Detector:
         if detected_colour == state["last"]:
             state["pending"] = None
             state["pending_samples"] = 0
+            if hue is None or state["hue"] is None or abs(hue - state["hue"]) >= HUE_STEP:
+                state["hue"] = hue
             return
 
         if detected_colour == state["pending"]:
@@ -1187,6 +1242,7 @@ class Detector:
             state["last"] = detected_colour
             state["pending"] = None
             state["pending_samples"] = 0
+            state["hue"] = hue
 
     def sample_limbs(self):
         """Take one sample of every limb from a single screen capture.
@@ -1198,7 +1254,8 @@ class Detector:
         if frame is None:
             return
         showing = {limb: state["last"] for limb, state in self._limb_states.items()}
-        visible, colours = classify_health_figure(frame, mask, showing)
+        hues = {}
+        visible, colours = classify_health_figure(frame, mask, showing, hues)
         self.health_figure_visible = visible
         now = time.monotonic()
         if visible:
@@ -1211,7 +1268,22 @@ class Detector:
                 self._figure_hidden_since = now
             return
         for limb in LIMB_KEYS:
-            self.update_limb_colour(limb, colours.get(limb))
+            self.update_limb_colour(limb, colours.get(limb), hues.get(limb))
+
+    def get_limb_hues(self):
+        """{limb: hue} for limbs showing a colour, None otherwise.
+
+        Matches get_all_limb_colors(): a limb whose colour is unknown, or
+        black, has no hue.
+        """
+        hues = {}
+        for limb in LIMB_KEYS:
+            state = self._limb_states.get(limb)
+            if state is None or state["unknown_samples"] > UNKNOWN_HOLD_SAMPLES:
+                hues[limb] = None
+            else:
+                hues[limb] = state.get("hue")
+        return hues
 
     def get_all_limb_colors(self):
         now = time.monotonic()

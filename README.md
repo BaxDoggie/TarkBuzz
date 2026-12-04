@@ -146,6 +146,8 @@ One slider per colour, from 0 (off) to 1 (maximum). Vibration follows the worst 
 | Red | Badly damaged | 0.75 |
 | Black | Destroyed | 1.00 |
 
+The game shades limb health smoothly from green through yellow to red, and so does the vibration: a limb partway between green and yellow gets a level partway between those two sliders. With the defaults, a slightly hurt limb buzzes at about 0.1 and a fully yellow one at 0.25. Black (destroyed) always uses its own slider.
+
 The **Max** slider below them caps every buzz TarkBuzz sends: damage, pulses, the raid outcome buzz and Test Vibration. It is 1.00 (no cap) by default.
 
 **Reset to defaults** puts the colour sliders back.
@@ -185,7 +187,7 @@ The bar at the bottom shows the latest message, with problems in red.
 
 The health figure in the top-left corner is a glowing outline whose colour shows each limb's health. TarkBuzz reads only the outline of each limb, so the game world showing through the figure doesn't confuse it.
 
-- **Colour** comes from the outline's hue, which follows limb health whatever is behind it. Lightly damaged limbs show green until they are clearly yellow, so a limb sitting between two colours doesn't flicker.
+- **Colour** comes from the outline's hue, which follows limb health whatever is behind it. The vibration level follows that hue smoothly. The colour name shown switches halfway between green and yellow, and a limb sitting right on that point doesn't flicker.
 - **Black (destroyed)** means the limb's outline is much darker than the rest of the figure, so a dark scene doesn't count as black.
 - **Changes are confirmed** over two readings (about a second), so one odd frame never sets off a buzz.
 - **Hidden figure.** When the figure isn't on screen (inventory, menus, loading, death screen, or the game minimised), TarkBuzz keeps the last colours instead of guessing. Outside the inventory, damage vibration stops once the figure has been gone for 20 seconds.

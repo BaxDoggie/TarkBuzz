@@ -570,6 +570,92 @@ class LevelTests(unittest.TestCase):
 
     def test_unknown_colour_is_no_vibration(self):
         self.assertEqual(tb.get_vibration_for_limb("head", None), 0.0)
+        self.assertEqual(tb.get_vibration_for_limb("head", None, 40), 0.0)
+
+
+class GradientTests(unittest.TestCase):
+    """Vibration follows the health gradient between the colour levels."""
+
+    def setUp(self):
+        tb.set_colour_levels(
+            {"green_limb": 0.0, "yellow_limb": 0.4, "red_limb": 1.0, "black_limb": 0.9}
+        )
+        self.addCleanup(tb.set_colour_levels, tb.DEFAULT_COLOUR_LEVELS)
+
+    def test_gradient_points_give_the_colour_levels(self):
+        self.assertEqual(tb.gradient_level(60), 0.0)
+        self.assertEqual(tb.gradient_level(tb.GRADIENT_GREEN_HUE), 0.0)
+        self.assertEqual(tb.gradient_level(tb.GRADIENT_YELLOW_HUE), 0.4)
+        self.assertEqual(tb.gradient_level(tb.GRADIENT_RED_HUE), 1.0)
+
+    def test_in_between_hues_blend(self):
+        # Halfway from full health (58) to yellow (30) is 44.
+        self.assertEqual(tb.gradient_level(44), 0.2)
+        # Halfway from yellow (30) to red (0) is 15.
+        self.assertEqual(tb.gradient_level(15), 0.7)
+        # The limbs from the 4 Dec raid: slightly hurt limbs stay low.
+        self.assertLess(tb.gradient_level(45), tb.gradient_level(40))
+        self.assertLess(tb.gradient_level(40), 0.4)
+
+    def test_wrapped_red_hue_is_red(self):
+        self.assertEqual(tb.gradient_level(175), 1.0)
+
+    def test_limb_level_uses_the_hue_except_for_black(self):
+        rgb = tb.DETECTED_COLOUR_RGB
+        self.assertEqual(tb.get_vibration_for_limb("head", rgb["yellow"], 44), 0.2)
+        self.assertEqual(tb.get_vibration_for_limb("head", rgb["green"], 44), 0.2)
+        self.assertEqual(tb.get_vibration_for_limb("head", rgb["yellow"]), 0.4)
+        self.assertEqual(tb.get_vibration_for_limb("head", rgb["black"], 44), 0.9)
+
+    def test_labels_switch_halfway_to_yellow(self):
+        self.assertEqual(tb.YELLOW_MAX_HUE, 44)
+        self.assertEqual(tb.outline_hue_colour(45), "green")
+        self.assertEqual(tb.outline_hue_colour(43), "yellow")
+        self.assertEqual(tb.outline_hue_colour(12), "yellow")
+        self.assertEqual(tb.outline_hue_colour(8), "red")
+
+
+class LimbHueTrackingTests(unittest.TestCase):
+    """Detector keeps each limb's hue in step with the colour it shows."""
+
+    def setUp(self):
+        self.detector = tb.Detector(_support.FakeCapture())
+
+    def feed(self, colour, hue, times=1):
+        for _ in range(times):
+            self.detector.update_limb_colour("head", colour, hue)
+        return self.detector.get_limb_hues()["head"]
+
+    def test_hue_set_when_colour_confirmed(self):
+        self.assertIsNone(self.feed("yellow", 40))
+        self.assertEqual(self.feed("yellow", 40), 40)
+
+    def test_small_jitter_is_ignored(self):
+        self.feed("yellow", 40, times=2)
+        self.assertEqual(self.feed("yellow", 41), 40)
+        self.assertEqual(self.feed("yellow", 38), 38)
+
+    def test_hue_waits_for_a_new_colour_to_be_confirmed(self):
+        self.feed("green", 55, times=2)
+        self.assertEqual(self.feed("yellow", 35), 55)
+        self.assertEqual(self.feed("yellow", 35), 35)
+
+    def test_black_and_unknown_have_no_hue(self):
+        self.feed("red", 5, times=2)
+        self.assertIsNone(self.feed("black", None, times=2))
+        hues = self.detector.get_limb_hues()
+        self.assertIsNone(hues["thorax"])
+
+    def test_real_crop_gives_hues(self):
+        hues = {}
+        visible, colours = tb.classify_health_figure(
+            fixture("damaged_olive"), tb.health_outline_mask(), hues=hues
+        )
+        self.assertTrue(visible)
+        self.assertNotIn("right_arm", hues)  # black
+        for limb, hue in hues.items():
+            self.assertIsNotNone(colours[limb], limb)
+            self.assertLessEqual(0, hue)
 
 
 class DynamicPatternTests(unittest.TestCase):
@@ -816,7 +902,7 @@ class FigureStateTests(unittest.TestCase):
             mock.patch.object(
                 tb,
                 "classify_health_figure",
-                lambda frame, mask, previous=None: (
+                lambda frame, mask, previous=None, hues=None: (
                     (True, dict(self.colours)) if self.visible else (False, {})
                 ),
             ),

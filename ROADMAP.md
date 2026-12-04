@@ -49,6 +49,8 @@ shows what is being sent and why it is paused, and the log
 - [ ] Start a raid already hurt (a limb yellow, red or black): monitoring starts within about 3 s.
 - [ ] Main menu, hideout menus, loading and the queue screen never start monitoring.
 - [ ] After death or extract, the outcome buzz runs, then ends when the next raid loads.
+- [ ] Gradient: a slightly hurt limb buzzes gently (about 0.1 with default levels) and gets stronger as it turns yellow, then red.
+- [x] Show Detection Areas lines up on the health figure at 3440x1440 (4 Dec). Turn it off while playing: TarkBuzz reads its own outlines.
 
 **Pauses (issue 3)**
 - [ ] Alt-tab out mid-raid while hurt: Output says *Paused (game isn't in front)*. Vibration resumes when you go back.

@@ -371,6 +371,8 @@ class TarkBuzzGUI:
         self.raid_vibration_until = None
         self._last_inventory_status = None
         self.testing_vibration = False
+        # Outline hue of each limb from the latest sample (see sample_limbs).
+        self.limb_hues = {}
 
         # Set on the Tk thread before the work is handed to the asyncio thread.
         self.connecting = False
@@ -573,7 +575,9 @@ class TarkBuzzGUI:
 
     def _build_level_sliders(self, parent):
         card, sliders = self._card(
-            parent, "Vibration levels", "How hard each limb colour buzzes (0 = off, 1 = max)."
+            parent,
+            "Vibration levels",
+            "How hard each colour buzzes (0-1); colours in between blend.",
         )
         card.grid(row=0, column=0, sticky="nsew")
         sliders.grid_columnconfigure(2, weight=1)
@@ -1675,6 +1679,7 @@ class TarkBuzzGUI:
         colors = self.detector.get_all_limb_colors()
         return (
             colors,
+            self.detector.get_limb_hues(),
             self.detector.get_limb_detection_statuses(),
             self.detector.figure_state(),
         )
@@ -1682,27 +1687,45 @@ class TarkBuzzGUI:
     async def sample_limbs(self):
         """Sample limb colours off the event loop and refresh the limb labels.
 
-        Returns (colors, figure): figure is Detector.figure_state().
+        Returns (colors, figure): figure is Detector.figure_state(). The
+        limbs' hues from the same sample are kept in self.limb_hues, for the
+        gradient levels in enabled_limb_levels().
         """
         generation = self.monitor_generation
-        colors, statuses, figure = await self.detect(self._sample_limbs_blocking)
+        colors, hues, statuses, figure = await self.detect(self._sample_limbs_blocking)
+        self.limb_hues = hues
         self.call_in_ui(self._apply_limb_status, statuses, generation)
         return colors, figure
 
     def enabled_limb_levels(self, colors):
         return {
-            limb: tarkbuzz.get_vibration_for_limb(limb, colors[limb])
+            limb: tarkbuzz.get_vibration_for_limb(
+                limb, colors[limb], self.limb_hues.get(limb)
+            )
             for limb in tarkbuzz.LIMB_KEYS
             if self.limb_enabled_state.get(limb) and limb in colors
         }
 
     def damaged_limb_levels(self, colors):
-        """Levels for enabled limbs that are detected and not green."""
+        """Levels for enabled limbs that are detected and below full health.
+
+        A limb still labelled green counts once its hue has slid down the
+        gradient from full health.
+        """
         green = tarkbuzz.DETECTED_COLOUR_RGB["green"]
+
+        def damaged(limb):
+            if colors[limb] is None:
+                return False
+            if colors[limb] != green:
+                return True
+            hue = self.limb_hues.get(limb)
+            return hue is not None and hue < tarkbuzz.GRADIENT_GREEN_HUE
+
         return {
             limb: level
             for limb, level in self.enabled_limb_levels(colors).items()
-            if colors[limb] is not None and colors[limb] != green
+            if damaged(limb)
         }
 
     def _monitor_active(self, generation):

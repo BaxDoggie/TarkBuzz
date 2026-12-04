@@ -16,6 +16,7 @@ import TarkBuzz_settings as settings_store
 
 GREEN = tb.DETECTED_COLOUR_RGB["green"]
 RED = tb.DETECTED_COLOUR_RGB["red"]
+YELLOW = tb.DETECTED_COLOUR_RGB["yellow"]
 MAIN = threading.main_thread()
 
 
@@ -31,6 +32,7 @@ class GuiTestCase(unittest.TestCase):
             "foreground": True,
             "steady": False,
             "hidden_for": 0.0,
+            "hue": None,
         }
         self.detect_threads = set()
         self.off_main_tk_writes = []
@@ -74,6 +76,11 @@ class GuiTestCase(unittest.TestCase):
                 lambda: {"steady": self.phase["steady"], "hidden_for": self.phase["hidden_for"]},
             ),
             mock.patch.object(tb, "game_in_foreground", lambda: self.phase["foreground"]),
+            mock.patch.object(
+                self.detector,
+                "get_limb_hues",
+                lambda: {limb: self.phase["hue"] for limb in tb.LIMB_KEYS},
+            ),
         ]
         for patch in patches:
             patch.start()
@@ -377,6 +384,24 @@ class RaidBuzzAndTestTests(GuiTestCase):
         levels = self.device.levels
         # The test's buzz is followed only by the test's own stop.
         self.assertEqual(levels[-3:], [1.0, 1.0, 0.0], levels)
+
+
+class GradientOutputTests(GuiTestCase):
+    def test_level_follows_the_hue_between_colours(self):
+        # Default levels: Green 0, Yellow 0.25. Hue 44 is halfway.
+        self.run_ui(
+            {0: self.app.connect_client, 10: self.set_phase(colors=YELLOW, hue=44)},
+            ticks=18,
+        )
+        self.assertEqual(self.device.levels, [0.0, 0.125])
+
+    def test_green_label_below_full_health_counts_as_damaged(self):
+        self.app.limb_hues = {limb: 50 for limb in tb.LIMB_KEYS}
+        colors = {limb: GREEN for limb in tb.LIMB_KEYS}
+        damaged = self.app.damaged_limb_levels(colors)
+        self.assertEqual(set(damaged), set(tb.LIMB_KEYS))
+        self.app.limb_hues = {limb: 59 for limb in tb.LIMB_KEYS}
+        self.assertEqual(self.app.damaged_limb_levels(colors), {})
 
 
 class ConnectionTests(GuiTestCase):
