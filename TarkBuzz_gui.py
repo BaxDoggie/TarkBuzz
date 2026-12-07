@@ -54,34 +54,38 @@ COLOR_LABELS = ["Green Limb", "Yellow Limb", "Red Limb", "Black Limb"]
 COLOR_MEANINGS = ["Healthy", "Damaged", "Badly damaged", "Destroyed"]
 
 DARK_THEME = {
-    "window": "#101217",
-    "panel": "#181b22",
-    "raised": "#222730",
-    "input": "#0d0f13",
-    "text": "#e8eaef",
-    "muted": "#8d95a5",
-    "subtle": "#5c6474",
-    "accent": "#4f8cff",
-    "accent_active": "#6b9fff",
-    "accent_pressed": "#3b73d9",
-    "button": "#262b35",
-    "button_active": "#313744",
-    "border": "#2b303b",
-    "selection": "#2c4a7a",
-    "error": "#ff6b6b",
-    "success": "#4fd18b",
-    "warning": "#f2c14e",
+    "window": "#18191c",
+    # Sections sit straight on the window: no boxed panels.
+    "panel": "#18191c",
+    "raised": "#25272b",
+    "input": "#111214",
+    "text": "#e4e5e8",
+    "muted": "#9b9ea6",
+    "subtle": "#62656d",
+    # The main button of a row is light with dark text.
+    "accent": "#dcdee2",
+    "accent_active": "#f0f1f3",
+    "accent_pressed": "#c4c6cb",
+    "accent_text": "#18191c",
+    "button": "#2a2c31",
+    "button_active": "#34363c",
+    "border": "#2d2f34",
+    "selection": "#3a3d44",
+    "error": "#ec6a6a",
+    "success": "#5cc98a",
+    "warning": "#e3bb4f",
 }
+
+# Left and right margin of the main window.
+PAD_X = 20
 
 FONT_FAMILY = "Segoe UI"
 FONTS = {
     "base": (FONT_FAMILY, 10),
     "small": (FONT_FAMILY, 9),
-    "small_bold": (FONT_FAMILY, 9, "bold"),
     "bold": (FONT_FAMILY, 10, "bold"),
     "card_title": (FONT_FAMILY, 11, "bold"),
-    "title": (FONT_FAMILY, 17, "bold"),
-    "caps": (FONT_FAMILY, 8, "bold"),
+    "title": (FONT_FAMILY, 14, "bold"),
 }
 
 # Colour of each vibration level's slider, matching the limb colours.
@@ -94,17 +98,17 @@ LEVEL_COLOURS = {
     "raid_level": DARK_THEME["accent"],
 }
 
-# Foreground and background of the limb "Detected" badges.
+# Text colour of each limb's detected state (shown as plain text).
 LIMB_STATUS_COLOURS = {
-    "Unknown": (DARK_THEME["muted"], DARK_THEME["raised"]),
-    "Green": (DARK_THEME["success"], "#163026"),
-    "Yellow": (DARK_THEME["warning"], "#332b15"),
-    "Red": (DARK_THEME["error"], "#3a1d22"),
-    "Black": ("#f2f3f6", "#000000"),
-    "Checking": (DARK_THEME["warning"], "#26231a"),
+    "Unknown": DARK_THEME["subtle"],
+    "Green": DARK_THEME["success"],
+    "Yellow": DARK_THEME["warning"],
+    "Red": DARK_THEME["error"],
+    "Black": DARK_THEME["text"],
+    "Checking": DARK_THEME["muted"],
 }
 
-# Colour of the dot in the header's connection and detection pills.
+# Colour of the dot beside the header's connection and detection state.
 PILL_COLOURS = {
     "off": DARK_THEME["subtle"],
     "ok": DARK_THEME["success"],
@@ -422,18 +426,23 @@ class TarkBuzzGUI:
         self.root.grid_columnconfigure(0, weight=1)
         self._build_header()
         self._build_connection_panel()
+        self._divider(2)
         middle = ttk.Frame(self.root)
-        middle.grid(row=2, column=0, sticky="nsew", padx=16, pady=(12, 0))
-        middle.grid_columnconfigure(0, weight=1, uniform="middle")
-        middle.grid_columnconfigure(1, weight=1, uniform="middle")
-        self.root.grid_rowconfigure(2, weight=1)
+        middle.grid(row=3, column=0, sticky="nsew", padx=PAD_X)
+        middle.grid_columnconfigure(0, weight=2, uniform="middle")
+        middle.grid_columnconfigure(2, weight=3, uniform="middle")
+        self.root.grid_rowconfigure(3, weight=1)
         self._build_limb_panel(middle)
+        ttk.Separator(middle, orient=tk.VERTICAL).grid(
+            row=0, column=1, sticky="ns", padx=20
+        )
         right = ttk.Frame(middle)
-        right.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
+        right.grid(row=0, column=2, sticky="nsew")
         right.grid_columnconfigure(0, weight=1)
         right.grid_rowconfigure(1, weight=1)
         self._build_level_sliders(right)
         self._build_raid_panel(right)
+        self._divider(4)
         self._build_live_panel()
         self._build_actions()
         self._build_status_bar()
@@ -453,45 +462,40 @@ class TarkBuzzGUI:
     # ------------------------------------------------------------------
 
     def _card(self, parent, title, caption=None):
-        """A bordered panel with a title. Returns (card, body frame)."""
-        card = ttk.Frame(parent, style="Card.TFrame", padding=(16, 12, 16, 14))
+        """A section with a title; caption is its tooltip. Returns (card, body)."""
+        card = ttk.Frame(parent, style="Card.TFrame")
         card.grid_columnconfigure(0, weight=1)
-        ttk.Label(card, text=title, style="CardTitle.TLabel").grid(
-            row=0, column=0, sticky="w"
-        )
+        heading = ttk.Label(card, text=title, style="CardTitle.TLabel")
+        heading.grid(row=0, column=0, sticky="w")
         if caption:
-            ttk.Label(card, text=caption, style="CardCaption.TLabel").grid(
-                row=1, column=0, sticky="w", pady=(1, 0)
-            )
+            Tooltip(heading, caption)
         body = ttk.Frame(card, style="CardBody.TFrame")
-        body.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
-        card.grid_rowconfigure(2, weight=1)
+        body.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
+        card.grid_rowconfigure(1, weight=1)
         return card, body
 
+    def _divider(self, row):
+        ttk.Separator(self.root).grid(row=row, column=0, sticky="ew", padx=PAD_X, pady=14)
+
     def _pill(self, parent, variable):
-        """A rounded status chip: a coloured dot and a label. Returns the dot."""
-        pill = ttk.Frame(parent, style="Pill.TFrame", padding=(10, 3, 12, 3))
+        """A coloured dot and a label. Returns the dot."""
+        pill = ttk.Frame(parent, style="Pill.TFrame")
         dot = ttk.Label(pill, text="●", style="PillDot.off.TLabel")
-        dot.pack(side=tk.LEFT, padx=(0, 6))
+        dot.pack(side=tk.LEFT, padx=(0, 5))
         ttk.Label(pill, textvariable=variable, style="Pill.TLabel").pack(side=tk.LEFT)
-        pill.pack(side=tk.LEFT, padx=(8, 0))
+        pill.pack(side=tk.LEFT, padx=(18, 0))
         return dot
 
     def _build_header(self):
-        header = ttk.Frame(self.root, padding=(16, 14, 16, 0))
+        header = ttk.Frame(self.root, padding=(PAD_X, 14, PAD_X, 0))
         header.grid(row=0, column=0, sticky="ew")
         header.grid_columnconfigure(0, weight=1)
         ttk.Label(header, text="TarkBuzz", style="Title.TLabel").grid(
             row=0, column=0, sticky="w"
         )
-        ttk.Label(
-            header,
-            text="Feel your damage in Escape from Tarkov",
-            style="Subtitle.TLabel",
-        ).grid(row=1, column=0, sticky="w")
 
         pills = ttk.Frame(header)
-        pills.grid(row=0, column=1, rowspan=2, sticky="e")
+        pills.grid(row=0, column=1, sticky="e")
         self.connection_var = tk.StringVar(value="Not connected")
         self.connection_dot = self._pill(pills, self.connection_var)
         self.connection_var.trace_add("write", lambda *_: self._update_connection_pill())
@@ -504,10 +508,10 @@ class TarkBuzzGUI:
             "Connection",
             "Start Intiface Central's server first, then connect.",
         )
-        card.grid(row=1, column=0, sticky="ew", padx=16, pady=(14, 0))
+        card.grid(row=1, column=0, sticky="ew", padx=PAD_X, pady=(14, 0))
         body.grid_columnconfigure(1, weight=1)
 
-        ttk.Label(body, text="Server URL", style="Field.TLabel").grid(
+        ttk.Label(body, text="Server", style="Field.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 14)
         )
         self.url_var = tk.StringVar(value=self.settings["server_url"])
@@ -536,8 +540,8 @@ class TarkBuzzGUI:
             f"Ask Intiface to look for devices for {SCAN_SECONDS:g} seconds.",
         )
 
-        ttk.Label(body, text="Game monitor", style="Field.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 14), pady=(10, 0)
+        ttk.Label(body, text="Monitor", style="Field.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 14), pady=(8, 0)
         )
         self.monitor_var = tk.StringVar()
         self.monitor_box = ttk.Combobox(
@@ -547,15 +551,15 @@ class TarkBuzzGUI:
             width=45,
             values=self._monitor_labels(),
         )
-        self.monitor_box.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(10, 0))
+        self.monitor_box.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(8, 0))
         self.monitor_box.current(self._selected_monitor_index())
         self.monitor_box.bind("<<ComboboxSelected>>", lambda _e: self._on_monitor_selected())
         Tooltip(self.monitor_box, "The screen Escape from Tarkov runs on.")
 
         ttk.Label(body, text="Devices", style="Field.TLabel").grid(
-            row=2, column=0, sticky="nw", padx=(0, 14), pady=(14, 0)
+            row=2, column=0, sticky="nw", padx=(0, 14), pady=(12, 0)
         )
-        self.devices_list = tk.Listbox(body, height=3, width=40, activestyle="none")
+        self.devices_list = tk.Listbox(body, height=2, width=40, activestyle="none")
         self.devices_list.configure(
             background=DARK_THEME["input"],
             foreground=DARK_THEME["text"],
@@ -568,10 +572,10 @@ class TarkBuzzGUI:
             relief=tk.FLAT,
             font=FONTS["base"],
         )
-        self.devices_list.grid(row=2, column=1, columnspan=2, sticky="ew", pady=(10, 0))
+        self.devices_list.grid(row=2, column=1, columnspan=2, sticky="ew", pady=(8, 0))
         self.devices_empty_label = ttk.Label(
             self.devices_list,
-            text="No devices yet. Connect, then Scan for Devices if none appear.",
+            text="No devices",
             style="Empty.TLabel",
         )
         self._update_devices_placeholder()
@@ -583,7 +587,7 @@ class TarkBuzzGUI:
             "How hard each colour buzzes (0-1); colours in between blend.",
         )
         card.grid(row=0, column=0, sticky="nsew")
-        sliders.grid_columnconfigure(2, weight=1)
+        sliders.grid_columnconfigure(1, weight=1)
 
         self.level_vars = {}
         levels = self.settings["colour_levels"]
@@ -596,19 +600,19 @@ class TarkBuzzGUI:
                 self.settings["colour_levels"][color_key] = value
 
             self.level_vars[key] = self._level_slider(
-                sliders, i, key, label.replace(" Limb", ""), meaning,
+                sliders, i, key, label.replace(" Limb", ""), f"{meaning} limbs.",
                 levels[key], apply_colour,
             )
 
         row = len(COLOR_KEYS)
-        ttk.Separator(sliders).grid(row=row, column=0, columnspan=4, sticky="ew", pady=8)
+        ttk.Separator(sliders).grid(row=row, column=0, columnspan=3, sticky="ew", pady=6)
 
         def apply_max(value):
             self.max_level_state = value
             self.settings["max_level"] = value
 
         self.max_level_var = self._level_slider(
-            sliders, row + 1, "max_level", "Max", "Caps every buzz",
+            sliders, row + 1, "max_level", "Max", "Caps every buzz.",
             self.settings["max_level"], apply_max,
         )
         Tooltip(
@@ -623,7 +627,7 @@ class TarkBuzzGUI:
             style="Link.TButton",
             command=self.reset_to_default,
         )
-        reset_button.grid(row=row + 2, column=0, columnspan=4, sticky="e", pady=(6, 0))
+        reset_button.grid(row=row + 2, column=0, columnspan=3, sticky="e", pady=(2, 0))
         Tooltip(
             reset_button,
             "Put the sliders back to "
@@ -632,23 +636,17 @@ class TarkBuzzGUI:
         )
 
     def _level_slider(self, parent, row, key, label, caption, initial, apply):
-        """A 0-1 slider row: swatch, name, caption, slider and value.
+        """A 0-1 slider row: name, slider and value. caption is the name's tooltip.
 
         apply(value) runs on every change with the value rounded to what the
         label shows, so 0.75 on screen is 0.75 sent; settings are then saved.
         Returns the slider's DoubleVar, with the Scale as its .scale.
         """
         if label:
-            ttk.Label(parent, text="●", style=f"Swatch.{key}.TLabel").grid(
-                row=row, column=0, sticky="w", padx=(0, 8), pady=3
-            )
-            name = ttk.Frame(parent, style="CardBody.TFrame")
-            name.grid(row=row, column=1, sticky="w", pady=3)
-            ttk.Label(name, text=label, style="Card.TLabel").pack(side=tk.LEFT)
+            name = ttk.Label(parent, text=label, style="Card.TLabel", width=7)
+            name.grid(row=row, column=0, sticky="w", pady=3)
             if caption:
-                ttk.Label(name, text=caption, style="CardCaption.TLabel").pack(
-                    side=tk.LEFT, padx=(6, 0)
-                )
+                Tooltip(name, caption)
         variable = tk.DoubleVar(value=initial)
         scale = ttk.Scale(
             parent,
@@ -658,11 +656,11 @@ class TarkBuzzGUI:
             variable=variable,
             style=f"{key}.Horizontal.TScale",
         )
-        scale.grid(row=row, column=2, sticky="we", padx=12, pady=3)
+        scale.grid(row=row, column=1, sticky="we", padx=(4, 10), pady=3)
         value_label = ttk.Label(
             parent, text=f"{initial:.2f}", width=4, anchor="e", style="Value.TLabel"
         )
-        value_label.grid(row=row, column=3, sticky="e", pady=3)
+        value_label.grid(row=row, column=2, sticky="e", pady=3)
 
         def on_change(*_):
             value = round(float(variable.get()), 2)
@@ -685,18 +683,12 @@ class TarkBuzzGUI:
         self.limb_status_vars = {}
         self.limb_status_labels = {}
         limb_keys = tarkbuzz.LIMB_KEYS
-        ttk.Label(
-            limb_frame, text="TRACK", style="LimbStatusHeader.TLabel",
-        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
-        ttk.Label(
-            limb_frame, text="DETECTED", style="LimbStatusHeader.TLabel",
-        ).grid(row=0, column=1, sticky="e", pady=(0, 4))
 
-        for i, key in enumerate(limb_keys, start=1):
+        for i, key in enumerate(limb_keys):
             label = key.replace("_", " ").title()
             toggle_var = tk.BooleanVar(value=self.settings["limbs_enabled"][key])
             ttk.Checkbutton(limb_frame, text=label, variable=toggle_var).grid(
-                row=i, column=0, sticky="w", pady=4
+                row=i, column=0, sticky="w", pady=3
             )
             self.limb_enabled[key] = toggle_var
             self._bind_bool(
@@ -709,16 +701,16 @@ class TarkBuzzGUI:
                 limb_frame,
                 textvariable=status_var,
                 style="LimbStatus.Unknown.TLabel",
-                width=16,
-                anchor="center",
+                anchor="e",
             )
-            status_label.grid(row=i, column=1, sticky="ew", padx=(12, 0), pady=4)
+            status_label.grid(row=i, column=1, sticky="e", padx=(12, 0), pady=3)
             self.limb_status_vars[key] = status_var
             self.limb_status_labels[key] = status_label
 
     def _build_raid_panel(self, parent):
         card, options = self._card(parent, "Options")
-        card.grid(row=1, column=0, sticky="nsew", pady=(12, 0))
+        card.grid(row=1, column=0, sticky="nsew", pady=(16, 0))
+        options.grid_columnconfigure(2, weight=1)
 
         self.dynamic_buzz_enabled = tk.BooleanVar(value=self.settings["dynamic_buzz"])
         self._bind_bool(
@@ -767,15 +759,9 @@ class TarkBuzzGUI:
             "front of Escape from Tarkov, such as after alt-tab.",
         )
 
-        ttk.Separator(options).grid(row=3, column=0, columnspan=3, sticky="ew", pady=10)
-        ttk.Label(options, text="Raid outcome buzz", style="Card.TLabel").grid(
-            row=4, column=0, columnspan=3, sticky="w"
-        )
-        ttk.Label(
-            options,
-            text="Buzz when a raid ends as:",
-            style="CardCaption.TLabel",
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        outcome_heading = ttk.Label(options, text="Raid outcome buzz", style="CardTitle.TLabel")
+        outcome_heading.grid(row=4, column=0, columnspan=3, sticky="w", pady=(14, 4))
+        Tooltip(outcome_heading, "Buzz when a raid ends in one of these ways.")
 
         self.raid_vibration_enabled = {}
         outcome_options = (
@@ -797,9 +783,9 @@ class TarkBuzzGUI:
 
         strength = ttk.Frame(options, style="CardBody.TFrame")
         strength.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        strength.grid_columnconfigure(2, weight=1)
-        ttk.Label(strength, text="Level", style="Field.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w"
+        strength.grid_columnconfigure(1, weight=1)
+        ttk.Label(strength, text="Level", style="Card.TLabel", width=7).grid(
+            row=0, column=0, sticky="w"
         )
 
         def apply_raid_level(value):
@@ -812,14 +798,14 @@ class TarkBuzzGUI:
         )
         seconds = ttk.Frame(options, style="CardBody.TFrame")
         seconds.grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        ttk.Label(seconds, text="For up to", style="Field.TLabel").pack(side=tk.LEFT)
+        ttk.Label(seconds, text="Up to", style="Card.TLabel", width=7).pack(side=tk.LEFT)
         self.raid_seconds_var = tk.StringVar(value=str(self.settings["raid_seconds"]))
         low, high = settings_store.RAID_SECONDS_RANGE
         seconds_box = ttk.Spinbox(
             seconds, textvariable=self.raid_seconds_var, from_=low, to=high,
             increment=5, width=5,
         )
-        seconds_box.pack(side=tk.LEFT, padx=8)
+        seconds_box.pack(side=tk.LEFT, padx=(4, 8))
         ttk.Label(seconds, text="seconds", style="Field.TLabel").pack(side=tk.LEFT)
         self.raid_seconds_var.trace_add("write", lambda *_: self._on_raid_seconds_change())
         Tooltip(
@@ -839,8 +825,8 @@ class TarkBuzzGUI:
         self._settings_changed()
 
     def _build_live_panel(self):
-        live = ttk.Frame(self.root, style="Card.TFrame", padding=(16, 10))
-        live.grid(row=3, column=0, sticky="ew", padx=16, pady=(12, 0))
+        live = ttk.Frame(self.root, style="Card.TFrame")
+        live.grid(row=5, column=0, sticky="ew", padx=PAD_X)
         live.grid_columnconfigure(1, weight=1)
 
         # The full "Raid status: ..." text stays in raid_status_var; the
@@ -849,16 +835,16 @@ class TarkBuzzGUI:
         self.inventory_status_var = tk.StringVar(value="Inventory: -")
         self.output_status_var = tk.StringVar(value="Output: -")
         for row, (heading, variable, prefix) in enumerate((
-            ("RAID", self.raid_status_var, "Raid status:"),
-            ("INVENTORY", self.inventory_status_var, "Inventory:"),
-            ("OUTPUT", self.output_status_var, "Output:"),
+            ("Raid", self.raid_status_var, "Raid status:"),
+            ("Inventory", self.inventory_status_var, "Inventory:"),
+            ("Output", self.output_status_var, "Output:"),
         )):
-            ttk.Label(live, text=heading, style="LiveHeading.TLabel").grid(
-                row=row, column=0, sticky="w", padx=(0, 14), pady=2
+            ttk.Label(live, text=heading, style="LiveHeading.TLabel", width=10).grid(
+                row=row, column=0, sticky="w", pady=1
             )
             shown = tk.StringVar()
             ttk.Label(live, textvariable=shown, style="Card.TLabel").grid(
-                row=row, column=1, sticky="w", pady=2
+                row=row, column=1, sticky="w", pady=1
             )
 
             def mirror(*_, source=variable, target=shown, prefix=prefix):
@@ -871,8 +857,8 @@ class TarkBuzzGUI:
             mirror()
 
     def _build_actions(self):
-        actions = ttk.Frame(self.root, padding=(16, 12, 16, 14))
-        actions.grid(row=4, column=0, sticky="ew")
+        actions = ttk.Frame(self.root, padding=(PAD_X, 16, PAD_X, 16))
+        actions.grid(row=6, column=0, sticky="ew")
         actions.grid_columnconfigure(2, weight=1)
         self.detection_button = ttk.Button(
             actions,
@@ -917,8 +903,8 @@ class TarkBuzzGUI:
         )
 
     def _build_status_bar(self):
-        bar = ttk.Frame(self.root, padding=(16, 6), style="StatusBar.TFrame")
-        bar.grid(row=5, column=0, sticky="ew")
+        bar = ttk.Frame(self.root, padding=(PAD_X, 6), style="StatusBar.TFrame")
+        bar.grid(row=7, column=0, sticky="ew")
         self.status_var = tk.StringVar(
             value="Ready. Connect to Intiface or start detection. "
             f"Panic stop: {PANIC_HOTKEY_LABEL}."
@@ -1278,7 +1264,7 @@ class TarkBuzzGUI:
         ).grid(row=1, column=0, sticky="w", pady=(2, 12))
         frame = ttk.Frame(outer, style="Card.TFrame", padding=(14, 10))
         frame.grid(row=2, column=0, sticky="nsew")
-        for column, heading in enumerate(("GROUP", "MOVE X (PX)", "MOVE Y (PX)", "SIZE (%)")):
+        for column, heading in enumerate(("Group", "Move X (px)", "Move Y (px)", "Size (%)")):
             ttk.Label(frame, text=heading, style="LimbStatusHeader.TLabel").grid(
                 row=1, column=column, sticky="w", padx=4, pady=(0, 4)
             )
@@ -1417,25 +1403,15 @@ class TarkBuzzGUI:
         style.configure("CalibrationWarning.TLabel", foreground=palette["error"])
 
         # Cards: bordered panels holding each group of controls.
-        style.configure(
-            "Card.TFrame",
-            background=palette["panel"],
-            borderwidth=1,
-            relief="solid",
-            bordercolor=palette["border"],
-            lightcolor=palette["border"],
-            darkcolor=palette["border"],
-        )
-        style.layout("Card.TFrame", [("Frame.border", {"sticky": "nswe"})])
+        style.configure("Card.TFrame", background=palette["panel"])
         style.configure("CardBody.TFrame", background=palette["panel"])
         for name, options in {
             "Card.TLabel": {},
-            "CardTitle.TLabel": {"font": FONTS["card_title"]},
-            "CardCaption.TLabel": {"foreground": palette["muted"], "font": FONTS["small"]},
+            "CardTitle.TLabel": {"font": FONTS["bold"]},
             "Field.TLabel": {"foreground": palette["muted"]},
             "Value.TLabel": {"font": FONTS["bold"]},
-            "LiveHeading.TLabel": {"foreground": palette["subtle"], "font": FONTS["caps"]},
-            "LimbStatusHeader.TLabel": {"foreground": palette["subtle"], "font": FONTS["caps"]},
+            "LiveHeading.TLabel": {"foreground": palette["muted"]},
+            "LimbStatusHeader.TLabel": {"foreground": palette["muted"], "font": FONTS["small"]},
             "Empty.TLabel": {
                 "background": palette["input"],
                 "foreground": palette["subtle"],
@@ -1446,23 +1422,19 @@ class TarkBuzzGUI:
                 name,
                 **{"background": palette["panel"], "foreground": palette["text"], **options},
             )
-        for key, colour in LEVEL_COLOURS.items():
-            style.configure(
-                f"Swatch.{key}.TLabel",
-                background=palette["panel"],
-                foreground=colour,
-                font=FONTS["base"],
-            )
 
-        # Header pills.
-        style.configure("Pill.TFrame", background=palette["raised"])
-        style.configure("Pill.TLabel", background=palette["raised"], font=FONTS["small"])
+        # Header state: a small dot and plain text.
+        style.configure("Pill.TFrame", background=palette["window"])
+        style.configure(
+            "Pill.TLabel", background=palette["window"], foreground=palette["muted"],
+            font=FONTS["small"],
+        )
         for state, colour in PILL_COLOURS.items():
             style.configure(
                 f"PillDot.{state}.TLabel",
-                background=palette["raised"],
+                background=palette["window"],
                 foreground=colour,
-                font=FONTS["base"],
+                font=FONTS["small"],
             )
 
         # Buttons: flat, with an accent style for the main action of a row.
@@ -1471,8 +1443,8 @@ class TarkBuzzGUI:
             ("TButton", palette["button"], palette["button_active"],
              palette["selection"], palette["text"]),
             ("Accent.TButton", palette["accent"], palette["accent_active"],
-             palette["accent_pressed"], "#ffffff"),
-            ("Stop.TButton", "#4a2329", "#5a2a31", "#3a1b20", "#ffd9dc"),
+             palette["accent_pressed"], palette["accent_text"]),
+            ("Stop.TButton", "#5b2c2c", "#6a3434", "#4a2424", "#f6dede"),
             ("Ghost.TButton", palette["window"], palette["button"],
              palette["button_active"], palette["muted"]),
             ("Link.TButton", palette["panel"], palette["panel"],
@@ -1482,7 +1454,7 @@ class TarkBuzzGUI:
                 name,
                 background=base,
                 foreground=foreground,
-                padding=(14, 6),
+                padding=(12, 5),
                 anchor="center",
                 focusthickness=1,
                 focuscolor=palette["accent"],
@@ -1505,10 +1477,12 @@ class TarkBuzzGUI:
                 },
                 foreground=[("disabled", palette["subtle"])],
             )
-        style.configure("Link.TButton", padding=(4, 2), font=FONTS["small"])
+        style.configure(
+            "Link.TButton", padding=(4, 2), font=FONTS["small"], foreground=palette["muted"],
+        )
         style.map(
             "Link.TButton",
-            foreground=[("active", palette["accent_active"]), ("disabled", palette["subtle"])],
+            foreground=[("active", palette["text"]), ("disabled", palette["subtle"])],
         )
 
         # Text fields.
@@ -1523,11 +1497,11 @@ class TarkBuzzGUI:
                 darkcolor=palette["input"],
                 arrowcolor=palette["muted"],
                 background=palette["button"],
-                padding=(8, 5),
+                padding=(8, 4),
             )
             style.map(
                 widget,
-                bordercolor=[("focus", palette["accent"]), ("hover", palette["subtle"])],
+                bordercolor=[("focus", palette["subtle"]), ("hover", palette["subtle"])],
                 arrowcolor=[("active", palette["text"])],
                 background=[("active", palette["button_active"])],
             )
@@ -1537,7 +1511,7 @@ class TarkBuzzGUI:
             foreground=[("readonly", palette["text"])],
             selectbackground=[("readonly", palette["input"])],
             selectforeground=[("readonly", palette["text"])],
-            bordercolor=[("focus", palette["accent"]), ("hover", palette["subtle"])],
+            bordercolor=[("focus", palette["subtle"]), ("hover", palette["subtle"])],
         )
         self.root.option_add("*TCombobox*Listbox.background", palette["input"])
         self.root.option_add("*TCombobox*Listbox.foreground", palette["text"])
@@ -1548,26 +1522,24 @@ class TarkBuzzGUI:
         self._configure_drawn_elements(style)
 
         # Limb "Detected" badges.
-        for status, (foreground, background) in LIMB_STATUS_COLOURS.items():
+        for status, foreground in LIMB_STATUS_COLOURS.items():
             style.configure(
                 f"LimbStatus.{status}.TLabel",
-                background=background,
+                background=palette["panel"],
                 foreground=foreground,
-                # One font size for every state, so rows never change height.
-                font=FONTS["small_bold"] if status != "Unknown" else FONTS["small"],
-                padding=(8, 3),
+                font=FONTS["base"],
             )
 
-        style.configure("StatusBar.TFrame", background=palette["panel"])
+        style.configure("StatusBar.TFrame", background=palette["input"])
         style.configure(
             "StatusBar.TLabel",
-            background=palette["panel"],
+            background=palette["input"],
             foreground=palette["muted"],
             font=FONTS["small"],
         )
         style.configure(
             "StatusBarError.TLabel",
-            background=palette["panel"],
+            background=palette["input"],
             foreground=palette["error"],
             font=FONTS["small"],
         )
@@ -1611,8 +1583,8 @@ class TarkBuzzGUI:
             checkbox(palette["border"], palette["input"]),
             ("disabled", checkbox(palette["border"], palette["panel"])),
             ("selected", "active", checkbox(
-                palette["accent_active"], palette["accent_active"], "#ffffff")),
-            ("selected", checkbox(palette["accent"], palette["accent"], "#ffffff")),
+                palette["accent_active"], palette["accent_active"], palette["accent_text"])),
+            ("selected", checkbox(palette["accent"], palette["accent"], palette["accent_text"])),
             ("active", checkbox(palette["subtle"], palette["input"])),
             sticky="w",
         )

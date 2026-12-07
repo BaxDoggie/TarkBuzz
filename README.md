@@ -46,7 +46,7 @@ TarkBuzz is a work in progress. Bug reports and feedback are welcome in [Issues]
 1. Download **[TarkBuzz.exe](https://github.com/BaxDoggie/TarkBuzz/releases/latest)**.
 2. In Tarkov, set **Health Condition** to **Always Shown** and **Polychrome**.
 3. Start **Intiface Central**, pair your device and click **Start Server**.
-4. Open TarkBuzz, pick your **Game monitor** and click **Connect**.
+4. Open TarkBuzz, pick your **Monitor** and click **Connect**.
 5. Load into a raid. It starts buzzing when you get hurt.
 
 **Panic stop:** press **Ctrl+Alt+End** at any time, even in game, to stop all vibration at once.
@@ -87,23 +87,23 @@ In the game's settings, set **Health Condition** to:
 1. **Download [TarkBuzz.exe](https://github.com/BaxDoggie/TarkBuzz/releases/latest)** from the latest release. It's a single file with nothing to install. Put it anywhere you like, such as your desktop.
    Windows may warn about an unrecognised app because the exe isn't code-signed: click **More info**, then **Run anyway**.
 2. **Start Intiface Central** and click its **Start Server** button.
-3. **Open TarkBuzz** and choose the screen the game runs on under **Game monitor**.
+3. **Open TarkBuzz** and choose the screen the game runs on under **Monitor**.
 4. **Click Connect.** TarkBuzz connects to Intiface (`ws://localhost:12345` by default), lists your devices and starts detection. No device listed? Click **Scan for Devices**.
 5. **Load into a raid.** Vibration begins once TarkBuzz has seen your health figure on screen for a few seconds (at once if every limb is green), so menus and loading screens never set it off. It works when you start a raid already hurt, too.
 6. **First time?** Click **Show Detection Areas** in game and check that the outlines sit on the health figure. If they don't, see [Other screen sizes](#other-screen-sizes).
 
 > [!TIP]
-> Want to try it without a device? Click **Start Detection** without connecting, then watch the **Detected** column follow your health in game.
+> Want to try it without a device? Click **Start Detection** without connecting, then watch the limbs in the **Limbs** list follow your health in game.
 
 ## The TarkBuzz window
 
 Hover over any button or option in TarkBuzz for a short explanation.
 
-### Status pills
+### Status
 
-The two pills at the top right show, at a glance:
+The two dots at the top right show, at a glance:
 
-| Pill | Dot |
+| Item | Dot |
 | --- | --- |
 | **Connection** | Green when connected (with the device count), amber while connecting or reconnecting, red if the connection was lost, grey when not connected. |
 | **Detection** | Green while TarkBuzz is reading the screen, grey when it is off. |
@@ -112,21 +112,21 @@ The two pills at the top right show, at a glance:
 
 | Control | What it does |
 | --- | --- |
-| **Server URL** | Where Intiface Central is listening. The default matches Intiface's default. Press Enter to connect. |
+| **Server** | Where Intiface Central is listening. The default matches Intiface's default. Press Enter to connect. |
 | **Connect** | Connects to Intiface and starts detection. |
 | **Disconnect** | Stops all vibration and detection, then disconnects. |
 | **Scan for Devices** | Asks Intiface to look for devices for 10 seconds. |
-| **Game monitor** | The screen the game is on. Changing it while detection runs restarts detection on the new screen. |
+| **Monitor** | The screen the game is on. Changing it while detection runs restarts detection on the new screen. |
 | **Devices** | The devices Intiface has connected. Every device that can vibrate is used; any that can't (such as a stroker) are marked and left alone. |
 
 ### Limbs
 
-Each limb has a **Track** checkbox and a **Detected** badge.
+Each limb has a checkbox and, beside it, what TarkBuzz currently sees.
 
-- **Track:** untick a limb to ignore it for vibration. It is still shown under Detected.
-- **Detected:** what TarkBuzz currently sees for that limb:
+- **Checkbox:** untick a limb to ignore it for vibration. What it sees is still shown.
+- **Beside it:** what TarkBuzz currently sees for that limb:
 
-| Detected shows | Meaning |
+| Shows | Meaning |
 | --- | --- |
 | Not running / Stopped | Detection is off. |
 | Checking | Detection has started and is reading the limb. |
@@ -159,7 +159,7 @@ The **Max** slider below them caps every buzz TarkBuzz sends: damage, pulses, th
 | **Dynamic Buzzing** | Pulses instead of a steady buzz. Pulses run at your worst damaged limb's level and get faster with more damaged limbs. Healthy (green) limbs never pulse. | Off |
 | **Pause While In Inventory** | Stops vibration while your inventory is open. | On |
 | **Pause When Game Isn't In Front** | Stops vibration while another window (including TarkBuzz itself) is in front of the game, such as after alt-tab. | On |
-| **Raid outcome buzz** | Buzzes when a raid ends as **Death / KIA**, **Survived** or **Run Through**; tick the ones you want. **Level** sets how strong and **For up to** how long (5 to 300 seconds). It stops early as soon as you are back in a raid. | Survived only, 1.00 for 60 s |
+| **Raid outcome buzz** | Buzzes when a raid ends as **Death / KIA**, **Survived** or **Run Through**; tick the ones you want. **Level** sets how strong and **Up to** how long (5 to 300 seconds). It stops early as soon as you are back in a raid. | Survived only, 1.00 for 60 s |
 
 ### Raid and Inventory
 
@@ -198,7 +198,7 @@ The health figure in the top-left corner is a glowing outline whose colour shows
 
 Detection was tuned on a 3440x1440 screen and is scaled automatically for others, the way the game scales its own interface: the areas keep their shape, the health figure stays in the top-left corner and the inventory tabs and raid badge stay centred. Windows display scaling (125%, 150% and so on) is handled too. Not every screen size has been checked in game yet, so if the outlines from **Show Detection Areas** don't sit on the HUD:
 
-1. Make sure the right screen is chosen under **Game monitor**.
+1. Make sure the right screen is chosen under **Monitor**.
 2. Click **Calibrate...**. The detection areas are drawn over the game while the window is open.
 3. For each group (health figure, inventory tabs, raid outcome badge), change **Move X**, **Move Y** (in pixels) and **Size** (50% to 200%) until the outlines line up. The drawing updates as you type.
 
@@ -215,7 +215,7 @@ The exe isn't code-signed, so SmartScreen warns about it. Click **More info**, t
 <details>
 <summary><b>Could not connect</b></summary>
 
-Make sure Intiface Central's server is started and that the port in **Server URL** matches the one in Intiface (12345 by default).
+Make sure Intiface Central's server is started and that the port in **Server** matches the one in Intiface (12345 by default).
 </details>
 
 <details>
@@ -227,20 +227,20 @@ Pair it in Intiface Central first, then click **Scan for Devices** in TarkBuzz.
 <details>
 <summary><b>Nothing vibrates in raid</b></summary>
 
-- Check the **Detected** column. If it says **Not running**, click **Start Detection** (or **Connect**).
+- Check the **Limbs** list. If a limb says **Not running**, click **Start Detection** (or **Connect**).
 - Check the **Raid** line. If it says *Waiting for raid start*, TarkBuzz hasn't seen the health figure yet: check the game settings below and **Show Detection Areas**.
 - Check the **Output** line: it says why nothing is sent, such as *Paused (game isn't in front)*.
 - Green is 0 by default, so a healthy character doesn't vibrate. Use **Test Vibration** to check your device.
-- Check the limbs you care about are ticked under **Track**.
+- Check the limbs you care about are ticked under **Limbs**.
 - With **Pause While In Inventory** on, vibration stops while the inventory is open.
 </details>
 
 <details>
-<summary><b>The Detected column is wrong or always says Hidden</b></summary>
+<summary><b>The limbs read wrong or always say Hidden</b></summary>
 
 - In the game, set Health Condition to **Always Shown** and **Polychrome**.
 - Use **Show Detection Areas** to check the outlines sit on the figure, and **Calibrate...** if they don't.
-- Check **Game monitor** is the screen the game is on.
+- Check **Monitor** is the screen the game is on.
 </details>
 
 <details>
@@ -252,7 +252,7 @@ With **Pause When Game Isn't In Front** on (the default), vibration stops as soo
 <details>
 <summary><b>The connection dropped</b></summary>
 
-The connection pill turns red, the status bar says so, and TarkBuzz reconnects every 5 seconds until it succeeds or you click **Disconnect**.
+The connection dot turns red, the status bar says so, and TarkBuzz reconnects every 5 seconds until it succeeds or you click **Disconnect**.
 </details>
 
 ## Updating and uninstalling
