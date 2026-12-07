@@ -3,6 +3,16 @@
 Where TarkBuzz stands at v0.2.2, and what has to happen before a 1.0 release
 and a listing among game integrations for Lovense and other Buttplug toys.
 
+## How changes are made
+
+- **`main`**: released versions only. Each release is a tag (v0.2.2, ...) with
+  an exe on GitHub Releases.
+- **`beta`**: changes that are ready to test, or tested and waiting for a
+  release. Test builds come from here. When a round of testing passes, `beta`
+  is merged into `main` and tagged.
+- **`feature/<name>`**: work in progress, branched from `beta` and merged back
+  into it once it works (for example `feature/screen-sizes`).
+
 ## Where it stands (v0.2.2)
 
 TarkBuzz is a Windows desktop app. It reads Escape from Tarkov's health
@@ -45,23 +55,23 @@ shows what is being sent and why it is paused, and the log
 (`%APPDATA%\TarkBuzz\tarkbuzz.log`) records each change.
 
 **Detection (issue 2)**
-- [ ] Start a raid at full health: Raid line turns to *In raid; monitoring* at once.
-- [ ] Start a raid already hurt (a limb yellow, red or black): monitoring starts within about 3 s.
-- [ ] Main menu, hideout menus, loading and the queue screen never start monitoring.
-- [ ] After death or extract, the outcome buzz runs, then ends when the next raid loads.
-- [ ] Gradient: a slightly hurt limb buzzes gently (about 0.1 with default levels) and gets stronger as it turns yellow, then red.
+- [x] Start a raid at full health: Raid line turns to *In raid; monitoring* at once.
+- [x] Start a raid already hurt (a limb yellow, red or black): monitoring starts within about 3 s.
+- [x] Main menu, hideout menus, loading and the queue screen never start monitoring.
+- [x] After death or extract, the outcome buzz runs, then ends when the next raid loads.
+- [x] Gradient: a slightly hurt limb buzzes gently (about 0.1 with default levels) and gets stronger as it turns yellow, then red.
 - [x] Show Detection Areas lines up on the health figure at 3440x1440 (4 Dec).
-- [ ] With Show Detection Areas on in a raid, every limb still reads correctly (the overlay is now hidden from capture; before, the left arm read Unknown).
+- [x] With Show Detection Areas on in a raid, every limb still reads correctly (the overlay is now hidden from capture; before, the left arm read Unknown).
 
 **Pauses (issue 3)**
-- [ ] Alt-tab out mid-raid while hurt: Output says *Paused (game isn't in front)*. Vibration resumes when you go back.
+- [x] Alt-tab out mid-raid while hurt: Output says *Paused (game isn't in front)*. Vibration resumes when you go back.
 - [ ] Check this with the game in Borderless and in Fullscreen. The game's window title or process must be recognised, so check that anti-cheat doesn't block it.
 - [ ] Inventory open with *Pause While In Inventory* off: it keeps vibrating past 20 s.
 
 **Safety and devices (issues 1 and 4)**
-- [ ] Ctrl+Alt+End in game stops everything. The status bar says *Panic stop*.
-- [ ] Max at 0.5: no command goes above 0.5, including Test Vibration and the raid buzz.
-- [ ] Raid buzz level and seconds are used, and saved after a restart.
+- [x] Ctrl+Alt+End in game stops everything. The status bar says *Panic stop*.
+- [x] Max at 0.5: no command goes above 0.5, including Test Vibration and the raid buzz.
+- [x] Raid buzz level and seconds are used, and saved after a restart.
 - [ ] A Lovense toy alone, two toys together, and a toy that can't vibrate (if available) alongside one that can.
 
 **Screen sizes (issue 6)**
@@ -134,7 +144,7 @@ shows what is being sent and why it is paused, and the log
 - [x] Items 1-5 in section 1 and the UI freeze fixed
 - [ ] Section 2 in-game testing passed, including item 6
 - [ ] Tested on at least three resolutions, with one toy that vibrates and one that doesn't
-- [ ] Panic hotkey and maximum intensity in place
+- [x] Panic hotkey and maximum intensity in place
 - [ ] `LICENSE`, `CHANGELOG.md`, disclaimers and the Lovense section in the README
 - [ ] Exe built and checksummed by CI, version shown in the app
 - [ ] Demo video and listing text ready
